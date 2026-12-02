@@ -1,0 +1,66 @@
+export type EquipType =
+  | 'ASRS_SHUTTLE' | 'MANUAL_ZONE' | 'AGV_FLEET' | 'CONVEYOR' | 'SORTER'
+  | 'GTP_STATION' | 'QPS_ZONE' | 'PACKING' | 'PALLETIZER' | 'CHARGER'
+
+export type Category = 'STORAGE' | 'MANUAL' | 'TRANSPORT' | 'SORT' | 'PICK' | 'PACK' | 'AUX'
+export type Rotation = 0 | 90 | 180 | 270
+export type Params = Record<string, number | string | boolean>
+
+export interface Port { portId: string; direction: 'IN' | 'OUT'; offsetX: number; offsetY: number }
+export interface Obstacle { id: string; type: 'PILLAR'; x: number; y: number; w: number; h: number }
+export interface Wall { x1: number; y1: number; x2: number; y2: number }
+
+export interface HealthInit { status?: HealthLevel; vibrationLevel?: number; predictedRulHours?: number; score?: number }
+export type HealthLevel = 'OK' | 'WARNING' | 'CRITICAL' | 'FAULT'
+
+export interface EquipNode {
+  id: string; type: EquipType; name: string
+  x: number; y: number; rotation: Rotation
+  ports: Port[]
+  parameters: Params
+  health?: HealthInit
+}
+export interface Edge { id: string; fromNode: string; fromPort: string; toNode: string; toPort: string; snapped: boolean }
+
+export interface Background { dataUrl: string; widthPx: number; heightPx: number; metersPerPixel: number; opacity: number }
+
+export interface WarehouseLayout {
+  scaleMeterPerPixel: number
+  widthMeters: number; heightMeters: number
+  minAisleMeters: number
+  obstacles: Obstacle[]
+  walls: Wall[]
+  nodes: EquipNode[]
+  edges: Edge[]
+  background?: Background
+}
+
+export type PreemptMode = 'IMMEDIATE_INTERRUPT' | 'SEQUENTIAL'
+export interface GlobalParams {
+  autoZoneRatioPct: number; manualZoneRatioPct: number
+  subWaveSize: number; nextWaveReleasePct: number
+  urgentBufferPct: number; urgentPreemptMode: PreemptMode
+}
+
+export type OrderStatus = 'WAITING' | 'IN_PROGRESS' | 'DONE' | 'EXCEPTION'
+export interface Order {
+  orderId: string; priority: 'URGENT' | 'NORMAL'
+  cutoffSec: number          // 시뮬레이션 시작 기준 마감(초)
+  orderType: 'SINGLE' | 'MULTI_LINE'
+  lines: number; skuClass: 'A' | 'B' | 'C'; skuKey: number; boxType: number
+  irregular: boolean; volumeL: number; weightKg: number
+  batchNo: number
+  arriveSec: number         // 시뮬레이션 내 하달 시각(정기=0, 긴급=수시)
+  assignedZone?: string
+  status: OrderStatus
+}
+
+export interface BatchConfig { round: number; count: number; urgentPct: number; cutoffMin: number }
+
+export type Mode = 'DESIGN' | 'CONFIG' | 'LIVE' | 'SIM'
+export type ViewMode = '2D' | 'ISO'
+
+export interface Alarm {
+  id: number; t: number; level: 'INFO' | 'WARNING' | 'CRITICAL'
+  nodeId?: string; msg: string; guide?: string; active: boolean
+}

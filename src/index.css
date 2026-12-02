@@ -1,0 +1,9 @@
+@import "tailwindcss";
+
+html, body, #root { height: 100%; margin: 0; }
+body { font-family: 'Pretendard', 'Noto Sans KR', system-ui, -apple-system, 'Segoe UI', sans-serif; background: #0f172a; color: #0f172a; }
+@keyframes warnPulse { 0%,100% { opacity: .18 } 50% { opacity: .5 } }
+.warn-pulse { animation: warnPulse 1.4s ease-in-out infinite; }
+input[type=range] { accent-color: #2563eb; }
+::-webkit-scrollbar { width: 8px; height: 8px }
+::-webkit-scrollbar-thumb { background: #94a3b8; border-radius: 4px }
