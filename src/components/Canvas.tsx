@@ -228,17 +228,17 @@ export default function Canvas() {
 
   return (
     <div className="relative w-full h-full">
-    <svg ref={svgRef} className="w-full h-full select-none" style={{ cursor, background: '#1a1a1c', touchAction: 'none' }}
+    <svg ref={svgRef} className="w-full h-full select-none" style={{ cursor, background: '#0a0e18', touchAction: 'none' }}
       onWheel={onWheel} onPointerDown={onBgDown} onPointerMove={onMove} onPointerUp={onUp}
       onDragOver={e => e.preventDefault()} onDrop={onDrop}>
       <g transform={`translate(${vp.tx},${vp.ty}) scale(${vp.k})`}>
-        <polygon points={poly(floor as [number, number][])} fill="#f4f4f2" stroke="#a1a1a6" strokeWidth={0.12} />
+        <polygon points={poly(floor as [number, number][])} fill="#f3f5f8" stroke="#7a8296" strokeWidth={0.12} />
         {bg && (
           <image href={bg.dataUrl} x={0} y={0} width={bg.widthPx * bg.metersPerPixel} height={bg.heightPx * bg.metersPerPixel} opacity={bg.opacity}
             transform={view === 'ISO' ? `matrix(${C30},0.5,${-C30},0.5,0,0)` : undefined} preserveAspectRatio="none" />
         )}
         {/* 5m 그리드 */}
-        <g stroke="#dcdcd8" strokeWidth={0.04} opacity={0.8}>
+        <g stroke="#dde1ea" strokeWidth={0.04} opacity={0.8}>
           {Array.from({ length: Math.floor(W / 5) + 1 }, (_, i) => { const [a, b] = proj(i * 5, 0), [c, d] = proj(i * 5, H); return <line key={`gx${i}`} x1={a} y1={b} x2={c} y2={d} /> })}
           {Array.from({ length: Math.floor(H / 5) + 1 }, (_, i) => { const [a, b] = proj(0, i * 5), [c, d] = proj(W, i * 5); return <line key={`gy${i}`} x1={a} y1={b} x2={c} y2={d} /> })}
         </g>
@@ -250,8 +250,8 @@ export default function Canvas() {
           const q = c.rect, pts = [proj(q.x, q.y), proj(q.x + q.w, q.y), proj(q.x + q.w, q.y + q.h), proj(q.x, q.y + q.h)]
           return <polygon key={`cl${n.id}${i}`} points={poly(pts as [number, number][])} fill={CL_COLOR[c.kind]} fillOpacity={0.14} stroke={CL_COLOR[c.kind]} strokeWidth={0.06} strokeDasharray="0.4 0.25" style={{ pointerEvents: 'none' }} />
         }))}
-        {mode === 'DESIGN' && rackArea && (() => { const q = rackArea, pts = [proj(q.x, q.y), proj(q.x + q.w, q.y), proj(q.x + q.w, q.y + q.h), proj(q.x, q.y + q.h)]; return <polygon points={poly(pts as [number, number][])} fill="#f2a516" fillOpacity={0.08} stroke="#b8740a" strokeWidth={0.12} strokeDasharray="0.8 0.4" style={{ pointerEvents: 'none' }} /> })()}
-        {areaPick?.map((p, i) => { const [px, py] = proj(p.x, p.y); return <circle key={`ap${i}`} cx={px} cy={py} r={0.5} fill="#b8740a" /> })}
+        {mode === 'DESIGN' && rackArea && (() => { const q = rackArea, pts = [proj(q.x, q.y), proj(q.x + q.w, q.y), proj(q.x + q.w, q.y + q.h), proj(q.x, q.y + q.h)]; return <polygon points={poly(pts as [number, number][])} fill="#1e8fff" fillOpacity={0.08} stroke="#1570d6" strokeWidth={0.12} strokeDasharray="0.8 0.4" style={{ pointerEvents: 'none' }} /> })()}
+        {areaPick?.map((p, i) => { const [px, py] = proj(p.x, p.y); return <circle key={`ap${i}`} cx={px} cy={py} r={0.5} fill="#1570d6" /> })}
         {sorted.map(n => {
           const s = resolveSpec(n), r = footprint(n)
           const rt = eng?.rt.get(n.id)
@@ -292,12 +292,11 @@ export default function Canvas() {
         {badges}
         {/* 이슈 영역 (기둥 간섭 등) */}
         {mode === 'DESIGN' && issues.filter(i => i.rect).map(i => { const q = i.rect!; return <g key={i.id} style={{ pointerEvents: 'none' }}>{prism(q.x - 0.3, q.y - 0.3, q.x + q.w + 0.3, q.y + q.h + 0.3, 0.1, '#ef4444', { opacity: 0.4, stroke: '#b91c1c' })}</g> })}
-        {calib.pts.map((p, i) => { const [px, py] = proj(p.x, p.y); return <circle key={i} cx={px} cy={py} r={0.5} fill="#b8740a" stroke="#fff" strokeWidth={0.12} /> })}
-        {calib.pts.length === 2 && (() => { const [a, b] = proj(calib.pts[0].x, calib.pts[0].y), [c, d] = proj(calib.pts[1].x, calib.pts[1].y); return <line x1={a} y1={b} x2={c} y2={d} stroke="#b8740a" strokeWidth={0.18} strokeDasharray="0.6 0.4" /> })()}
+        {calib.pts.map((p, i) => { const [px, py] = proj(p.x, p.y); return <circle key={i} cx={px} cy={py} r={0.5} fill="#1570d6" stroke="#fff" strokeWidth={0.12} /> })}
+        {calib.pts.length === 2 && (() => { const [a, b] = proj(calib.pts[0].x, calib.pts[0].y), [c, d] = proj(calib.pts[1].x, calib.pts[1].y); return <line x1={a} y1={b} x2={c} y2={d} stroke="#1570d6" strokeWidth={0.18} strokeDasharray="0.6 0.4" /> })()}
       </g>
       <g className="pointer-events-none">
-        <text x={16} y={24} fontSize={12} fill="#a1a1a6" fontWeight={500}>{view === 'ISO' ? '2.5D 아이소메트릭' : '2D 평면'} · {W}m × {H}m · 축척 1m = {(vp.k).toFixed(0)}px</text>
-        {mode === 'DESIGN' && <text x={16} y={42} fontSize={11} fill="#85858b">드래그: 설비 이동(포트 자동 결합) · 빈 곳 드래그: 이동 · 휠: 확대/축소</text>}
+        <text x={16} y={24} fontSize={12} fill="#7a8296" fontWeight={500}>{view === 'ISO' ? '2.5D 아이소메트릭' : '2D 평면'} · {W}m × {H}m · 축척 1m = {(vp.k).toFixed(0)}px</text>
       </g>
     </svg>
       <div className="absolute right-4 top-4 flex gap-1">

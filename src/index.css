@@ -1,27 +1,29 @@
 @import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
 @import "tailwindcss";
 
-/* 그래파이트 뉴트럴 램프: 관제실 화면은 장시간 보는 곳이라 표면은 무채색,
-   색은 도면 위 설비와 데이터만 갖는다. slate 클래스 전체를 이 램프로 재정의한다. */
+/* 잉크 뉴트럴 램프: 로고 배경(딥 네이비)에 맞춘 무채색에 가까운 남색 계열.
+   slate 클래스 전체를 이 램프로 재정의한다. */
 @theme {
   --font-sans: "Pretendard Variable", Pretendard, "Noto Sans KR", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
 
-  --color-slate-50: #f5f5f6;
-  --color-slate-100: #ededed;
-  --color-slate-200: #d9d9dc;
-  --color-slate-300: #bdbdc2;
-  --color-slate-400: #a1a1a6;
-  --color-slate-500: #85858b;
-  --color-slate-600: #3a3a3e;
-  --color-slate-700: #2a2a2d;
-  --color-slate-800: #1f1f21;
-  --color-slate-900: #161617;
-  --color-slate-950: #0f0f10;
+  --color-slate-50: #f6f7fa;
+  --color-slate-100: #eef0f5;
+  --color-slate-200: #dde1ea;
+  --color-slate-300: #c3c8d4;
+  --color-slate-400: #a3a9b8;
+  --color-slate-500: #7a8296;
+  --color-slate-600: #283044;
+  --color-slate-700: #1c2333;
+  --color-slate-800: #131a28;
+  --color-slate-900: #0c111d;
+  --color-slate-950: #070a12;
 
-  /* 안전 표지 앰버: 바닥 라인 테이프 색. 선택·주요 수치·주 동작에만 쓴다 */
-  --color-accent: #f2a516;
-  --color-accent-ink: #b8740a;
+  /* 로고 블루: 선택·탐색·주 동작 / 로고 오렌지: 시간·흐름(실행, 시계, 처리량) */
+  --color-accent: #1e8fff;
+  --color-accent-fill: #1570d6;
+  --color-signal: #ff6d0f;
+  --color-warn: #e8b13a;
   --color-good: #4cc38a;
   --color-bad: #e5484d;
 
@@ -31,8 +33,8 @@
 html, body, #root { height: 100%; margin: 0; }
 body {
   font-family: var(--font-sans);
-  background: #161617;
-  color: #ededed;
+  background: #0c111d;
+  color: #eef0f5;
   font-variant-numeric: tabular-nums;
   word-break: keep-all;
   overflow-wrap: anywhere;
@@ -46,5 +48,5 @@ body {
 input[type=range] { accent-color: var(--color-accent); }
 input[type=checkbox] { accent-color: var(--color-accent); }
 ::-webkit-scrollbar { width: 8px; height: 8px }
-::-webkit-scrollbar-thumb { background: #3a3a3e; border-radius: 4px }
+::-webkit-scrollbar-thumb { background: #283044; border-radius: 4px }
 ::-webkit-scrollbar-track { background: transparent }

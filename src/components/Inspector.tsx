@@ -4,9 +4,9 @@ import { modelsForClass, resolveSpec } from '../models/registry'
 import { ruleShort } from './LeftPanel'
 import { fmtClock } from '../orders'
 import { activeEngine, useWos } from '../store'
-import { Btn, Meta, Section, Slider, selectCls } from './ui'
+import { Btn, KV, Meta, Section, Slider, Tabs, selectCls } from './ui'
 
-const LVL: Record<string, string> = { OK: '#4cc38a', WARNING: '#f2a516', CRITICAL: '#f07b3f', FAULT: '#e5484d' }
+const LVL: Record<string, string> = { OK: '#4cc38a', WARNING: '#e8b13a', CRITICAL: '#f07b3f', FAULT: '#e5484d' }
 const LVL_KO: Record<string, string> = { OK: '정상', WARNING: '주의', CRITICAL: '위험', FAULT: '고장/정지' }
 
 export default function Inspector() {
@@ -18,12 +18,8 @@ export default function Inspector() {
   void s.tick
   const active = e?.alarms.filter(a => a.active).length ?? 0
   return (
-    <div className="flex w-[330px] shrink-0 flex-col border-l border-white/[0.06] bg-slate-900 text-slate-100">
-      <div className="flex shrink-0 border-b border-white/[0.06] text-xs">
-        {([['node', '선택 설비'], ['global', '전역 배분'], ['alarm', active ? `알람 ${active}` : '알람']] as const).map(([id, l]) => (
-          <button key={id} onClick={() => { setTab(id); if (id !== 'node') s.select(null) }} className={`h-12 flex-1 border-b-2 font-medium transition-colors duration-150 ${t === id ? 'border-accent text-slate-100' : 'border-transparent text-slate-500 hover:text-slate-200'}`}>{l}</button>
-        ))}
-      </div>
+    <div className="flex w-[320px] shrink-0 flex-col border-l border-white/[0.06] bg-slate-900 text-slate-100">
+      <Tabs<'node' | 'global' | 'alarm'> items={[['node', '속성'], ['global', '전역 배분'], ['alarm', active ? `알람 ${active}` : '알람']]} value={t} onChange={id => { setTab(id); if (id !== 'node') s.select(null) }} />
       <div className="min-h-0 flex-1 overflow-y-auto">
         {t === 'node' && node && <NodePanel />}
         {t === 'global' && <GlobalPanel />}
@@ -87,12 +83,12 @@ function NodePanel() {
           )}
           {s.mode === 'LIVE' || s.mode === 'SIM' ? (
             <div className="mt-3 flex flex-wrap gap-1.5">
-              <Btn tone="danger" onClick={() => s.fault(node.id)} disabled={rt.h.level === 'FAULT'}><AlertOctagon size={14} strokeWidth={1.5} />고장 주입 · 우회 테스트</Btn>
+              <Btn tone="danger" onClick={() => s.fault(node.id)} disabled={rt.h.level === 'FAULT'}><AlertOctagon size={14} strokeWidth={1.5} />고장 주입</Btn>
               <Btn onClick={() => s.comm(node.id)}><Unplug size={14} strokeWidth={1.5} />통신 단절</Btn>
               <Btn tone="good" onClick={() => s.repair(node.id)}><Wrench size={14} strokeWidth={1.5} />정비 완료</Btn>
             </div>
           ) : null}
-          {phm && rt.h.level === 'WARNING' && <p className="mt-2 text-[11px] text-accent">다음 비가동 시간대 예방 정비를 권장합니다.</p>}
+          {phm && rt.h.level === 'WARNING' && <KV k="권장" v="예방 정비" tone="warn" />}
         </Section>
       )}
       {groups.map(g => (
@@ -111,10 +107,10 @@ function NodePanel() {
             return <Slider key={p.key} label={p.label} help={p.help} value={v as number} min={p.min!} max={p.max!} step={p.step!} unit={p.unit} pct={isW}
               onChange={x => (isW ? s.setAgvWeight(node.id, p.key, x) : s.setParam(node.id, p.key, x))} />
           })}
-          {g.startsWith('작업 할당') && <div className="text-[11px] text-slate-500">합계 {Math.round(agvKeys.reduce((a, k) => a + (node.parameters[k] as number), 0) * 100)}% (자동 정규화)</div>}
+          {g.startsWith('작업 할당') && <div className="font-mono text-[11px] text-slate-500">Σ {Math.round(agvKeys.reduce((a, k) => a + (node.parameters[k] as number), 0) * 100)}%</div>}
         </Section>
       ))}
-      {spec.schema.length === 0 && <div className="p-3 text-xs text-slate-500">조정 가능한 파라미터가 없습니다.</div>}
+      {spec.schema.length === 0 && <div className="px-4 py-4 text-xs text-slate-500">파라미터 없음</div>}
     </>
   )
 }
@@ -139,9 +135,6 @@ function GlobalPanel() {
           </select>
         </label>
       </Section>
-      <Section title="안내">
-        <p className="text-[11px] leading-relaxed text-slate-400">설비를 클릭하면 설비군별 가변 파라미터(AMR 가중치, 투입 인원, 슈트 임계치 등)를 조절할 수 있습니다. 관제·시뮬레이션 중에도 변경값이 즉시 반영됩니다.</p>
-      </Section>
     </>
   )
 }
@@ -150,14 +143,14 @@ function AlarmPanel() {
   const s = useWos()
   const e = activeEngine()
   void s.tick
-  if (!e) return <div className="p-4 text-xs text-slate-500">관제 또는 시뮬레이션을 시작하면 알람이 표시됩니다.</div>
+  if (!e) return <div className="p-4 text-xs text-slate-500">엔진 미실행</div>
   return (
     <div className="p-4">
-      {e.alarms.length === 0 && <div className="text-xs text-slate-500">발생한 알람이 없습니다.</div>}
+      {e.alarms.length === 0 && <div className="text-xs text-slate-500">알람 없음</div>}
       <ul className="space-y-2">
         {e.alarms.map(a => (
           <li key={a.id} onClick={() => a.nodeId && s.select(a.nodeId)} className={`cursor-pointer rounded-lg border border-white/[0.06] px-3 py-2.5 text-xs transition-colors duration-150 hover:border-white/20 ${a.active ? 'bg-slate-800' : 'bg-transparent opacity-60'}`}>
-            <div className="flex items-center gap-2 font-medium"><span className="h-2 w-2 rounded-full" style={{ background: a.level === 'CRITICAL' ? '#e5484d' : a.level === 'WARNING' ? '#f2a516' : '#a1a1a6' }} />{a.level === 'CRITICAL' ? '위험' : a.level === 'WARNING' ? '주의' : '정보'}<span className="ml-auto font-mono text-[11px] text-slate-400">{fmtClock(a.t)}{a.active ? '' : ' · 해소'}</span></div>
+            <div className="flex items-center gap-2 font-medium"><span className="h-2 w-2 rounded-full" style={{ background: a.level === 'CRITICAL' ? '#e5484d' : a.level === 'WARNING' ? '#e8b13a' : '#7a8296' }} />{a.level === 'CRITICAL' ? '위험' : a.level === 'WARNING' ? '주의' : '정보'}<span className="ml-auto font-mono text-[11px] text-slate-400">{fmtClock(a.t)}{a.active ? '' : ' · 해소'}</span></div>
             <div className="mt-0.5 text-slate-200">{a.msg}</div>
             {a.guide && a.active && <div className="mt-1 flex gap-1 text-[11px] text-slate-400"><Hammer size={14} strokeWidth={1.5} className="mt-px shrink-0" />{a.guide}</div>}
           </li>
@@ -188,11 +181,11 @@ function ModelCard() {
         {alts.map(a => <option key={a.modelId} value={a.modelId}>{a.vendor} · {a.name}</option>)}
       </select>
       <div className="flex flex-wrap items-center gap-1 text-[11px]">
-        <span className="font-mono text-slate-400">{m.modelId} v{m.version}</span>
+        <span className="font-mono text-slate-400" title={m.description}>{m.modelId} v{m.version}</span>
         {m.virtual && <Meta>가상 데이터</Meta>}
         <Meta title={m.provenance.note}>{CONF_KO[m.provenance.confidence]} · {m.provenance.source}</Meta>
       </div>
-      {m.description && <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">{m.description}</p>}
+      
       <div className="mt-2 grid grid-cols-2 gap-1 text-[11px]">
         <div className="rounded-lg bg-slate-800 px-2.5 py-1.5">치수 <span className="font-mono">{sp.w.toFixed(1)}×{sp.h.toFixed(1)}×{sp.z.toFixed(1)}m</span></div>
         <div className="rounded-lg bg-slate-800 px-2.5 py-1.5">포트 <span className="font-mono">{sp.ports.map(p => `${p.direction === 'IN' ? '▶' : '◀'}${p.carrier ?? 'ANY'}`).join(' ') || '-'}</span></div>
@@ -202,13 +195,13 @@ function ModelCard() {
       </div>
       {sp.process && sp.process.length > 0 && (
         <div className="mt-2">
-          <div className="mb-1 text-[11px] text-slate-400">공정 단계 (3라인·5개 오더 기준 약 {est?.toFixed(1)}초)</div>
+          <div className="mb-1 flex justify-between text-[11px] text-slate-400"><span>공정 단계</span><span className="font-mono" title="3라인 · 5개 오더 기준">≈ {est?.toFixed(1)}s</span></div>
           <table className="w-full text-[11px]"><thead><tr className="text-slate-500"><th className="text-left font-normal">단계</th><th className="text-right font-normal">고정</th><th className="text-right font-normal">/라인</th><th className="text-right font-normal">/개</th><th className="text-right font-normal">CV</th></tr></thead>
             <tbody>{sp.process.map(st => (
               <tr key={st.step} className="border-t border-white/[0.06] text-slate-300"><td>{st.label ?? st.step}</td><td className="text-right font-mono">{st.fixedSec ?? 0}</td><td className="text-right font-mono">{st.perLineSec ?? 0}</td><td className="text-right font-mono">{st.perUnitSec ?? 0}</td><td className="text-right font-mono">{st.cv ?? 0.2}</td></tr>
             ))}</tbody></table>
-          {sp.workstation?.posture === 'SITTING' && <p className="mt-1.5 text-[11px] text-slate-400">좌식 보정: 단위작업 +6%, 피로 누적 ×0.45</p>}
-          {sp.workstation?.posture === 'STANDING' && <p className="mt-1.5 text-[11px] text-slate-400">입식 보정: 피로 누적 ×1.0 (4시간 후 최대)</p>}
+          {sp.workstation?.posture === 'SITTING' && <KV k="자세 보정" v="시간 +6% · 피로 ×0.45" />}
+          {sp.workstation?.posture === 'STANDING' && <KV k="자세 보정" v="피로 ×1.0 · 4h 최대" />}
         </div>
       )}
       {r && r.kind !== 'STANDARD' && (

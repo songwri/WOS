@@ -3,6 +3,7 @@ import Canvas from './components/Canvas'
 import Dashboard from './components/Dashboard'
 import Inspector from './components/Inspector'
 import LeftPanel from './components/LeftPanel'
+import StatusBar from './components/StatusBar'
 import Toolbar, { NavRail } from './components/Toolbar'
 import { useWos } from './store'
 
@@ -10,7 +11,6 @@ export default function App() {
   const running = useWos(s => s.running)
   const mode = useWos(s => s.mode)
   const toast = useWos(s => s.toast)
-  const issues = useWos(s => s.issues.length)
 
   useEffect(() => { useWos.getState().revalidate() }, [])
   useEffect(() => {
@@ -40,11 +40,11 @@ export default function App() {
         <div className="relative min-w-0 flex-1">
           <Canvas />
           {toast && <div className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-lg border border-white/[0.08] bg-slate-800 px-4 py-2 text-sm text-slate-100 shadow-lg">{toast}</div>}
-          {mode === 'DESIGN' && issues > 0 && <div className="absolute bottom-4 left-4 flex items-center gap-2 rounded-lg border border-white/[0.08] bg-slate-800 px-3 py-1.5 text-xs text-slate-100"><span className="h-2 w-2 rounded-full bg-bad" />배치 오류 {issues}건</div>}
         </div>
         <Inspector />
       </div>
       {(mode === 'LIVE' || mode === 'SIM') && <Dashboard />}
+      <StatusBar />
       </div>
     </div>
   )
