@@ -3,7 +3,7 @@ import Canvas from './components/Canvas'
 import Dashboard from './components/Dashboard'
 import Inspector from './components/Inspector'
 import LeftPanel from './components/LeftPanel'
-import Toolbar from './components/Toolbar'
+import Toolbar, { NavRail } from './components/Toolbar'
 import { useWos } from './store'
 
 export default function App() {
@@ -31,18 +31,21 @@ export default function App() {
   }, [])
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full">
+      <NavRail />
+      <div className="flex min-w-0 flex-1 flex-col">
       <Toolbar />
       <div className="flex min-h-0 flex-1">
         <LeftPanel />
         <div className="relative min-w-0 flex-1">
           <Canvas />
-          {toast && <div className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-md bg-slate-900/95 px-4 py-2 text-sm text-white shadow-lg">{toast}</div>}
-          {mode === 'DESIGN' && issues > 0 && <div className="absolute left-3 bottom-3 rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white">⚠ 배치 오류 {issues}건</div>}
+          {toast && <div className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-lg border border-white/[0.08] bg-slate-800 px-4 py-2 text-sm text-slate-100 shadow-lg">{toast}</div>}
+          {mode === 'DESIGN' && issues > 0 && <div className="absolute bottom-4 left-4 flex items-center gap-2 rounded-lg border border-white/[0.08] bg-slate-800 px-3 py-1.5 text-xs text-slate-100"><span className="h-2 w-2 rounded-full bg-bad" />배치 오류 {issues}건</div>}
         </div>
         <Inspector />
       </div>
       {(mode === 'LIVE' || mode === 'SIM') && <Dashboard />}
+      </div>
     </div>
   )
 }

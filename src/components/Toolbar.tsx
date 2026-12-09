@@ -9,11 +9,11 @@ import { activeEngine, useWos } from '../store'
 import type { Mode, WarehouseLayout } from '../types'
 import { Btn } from './ui'
 
-const MODES: { id: Mode; label: string; icon: React.ReactElement }[] = [
-  { id: 'DESIGN', label: '레이아웃 빌더', icon: <LayoutGrid size={15} /> },
-  { id: 'CONFIG', label: '오더·파라미터', icon: <Settings2 size={15} /> },
-  { id: 'LIVE', label: '실시간 관제·PHM', icon: <Gauge size={15} /> },
-  { id: 'SIM', label: '고속 시뮬레이션', icon: <Zap size={15} /> },
+const MODES: { id: Mode; label: string; sub: string; icon: React.ReactElement }[] = [
+  { id: 'DESIGN', label: '레이아웃 빌더', sub: '도면·설비 배치', icon: <LayoutGrid size={18} strokeWidth={1.5} /> },
+  { id: 'CONFIG', label: '오더·파라미터', sub: 'WMS 오더 투입과 배분', icon: <Settings2 size={18} strokeWidth={1.5} /> },
+  { id: 'LIVE', label: '실시간 관제·PHM', sub: '설비 상태와 처리량', icon: <Gauge size={18} strokeWidth={1.5} /> },
+  { id: 'SIM', label: '고속 시뮬레이션', sub: 'What-if 이산사건 시뮬레이션', icon: <Zap size={18} strokeWidth={1.5} /> },
 ]
 
 export default function Toolbar() {
@@ -59,46 +59,71 @@ export default function Toolbar() {
     } catch (e) { s.toastMsg('JSON 불러오기 실패: ' + (e as Error).message) }
   }
 
+  const cur = MODES.find(m => m.id === s.mode)!
   return (
-    <div className="flex h-12 shrink-0 items-center gap-3 border-b border-slate-700 bg-slate-900 px-3 text-slate-100">
-      <div className="flex items-center gap-2 pr-2">
-        <div className="flex h-7 w-7 items-center justify-center rounded bg-blue-600 text-xs font-black">W</div>
-        <div className="leading-tight"><div className="text-sm font-bold">WOS</div><div className="text-[9px] text-slate-400 -mt-0.5">Warehouse Orchestration</div></div>
+    <div className="flex h-14 shrink-0 items-center gap-4 border-b border-white/[0.06] bg-slate-900 px-4 text-slate-100">
+      <div className="min-w-0">
+        <div className="text-sm font-semibold leading-5">{cur.label}</div>
+        <div className="truncate text-[11px] leading-4 text-slate-500">{cur.sub} · {s.layout.widthMeters}×{s.layout.heightMeters}m · 설비 {s.layout.nodes.length}대</div>
       </div>
-      <div className="flex rounded-md bg-slate-800 p-0.5">
-        {MODES.map(m => (
-          <button key={m.id} onClick={() => s.setMode(m.id)} className={`flex items-center gap-1.5 whitespace-nowrap rounded px-3 py-1.5 text-xs font-semibold transition ${s.mode === m.id ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-slate-700'}`}>{m.icon}{m.label}</button>
+      <div className="flex h-8 items-center rounded-lg bg-slate-800 p-0.5">
+        {(['2D', 'ISO'] as const).map(v => (
+          <button key={v} onClick={() => s.setView(v)} className={`flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors duration-150 ${s.view === v ? 'bg-slate-600 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>{v === '2D' ? <Square size={14} strokeWidth={1.5} /> : <Box size={14} strokeWidth={1.5} />}{v === '2D' ? '2D' : '2.5D'}</button>
         ))}
-      </div>
-      <div className="flex rounded-md bg-slate-800 p-0.5">
-        <button onClick={() => s.setView('2D')} className={`flex items-center gap-1 rounded px-2.5 py-1.5 text-xs ${s.view === '2D' ? 'bg-slate-600' : 'text-slate-400'}`}><Square size={13} />2D</button>
-        <button onClick={() => s.setView('ISO')} className={`flex items-center gap-1 rounded px-2.5 py-1.5 text-xs ${s.view === 'ISO' ? 'bg-slate-600' : 'text-slate-400'}`}><Box size={13} />2.5D</button>
       </div>
 
       {isRun && (
-        <div className="flex items-center gap-2 rounded-md bg-slate-800 px-2 py-1">
-          <Btn tone={s.running ? 'default' : 'primary'} onClick={() => s.play()}>{s.running ? <><Pause size={13} />일시정지</> : <><Play size={13} />시작</>}</Btn>
-          <Btn tone="ghost" title="초기화" onClick={() => { s.initEngine(s.mode === 'LIVE' ? 'live' : 'sim'); s.play(false) }}><RotateCcw size={13} /></Btn>
-          <div className="flex gap-0.5">
-            {[1, 2, 5, 10, 20].map(v => <button key={v} onClick={() => s.setSpeed(v)} className={`rounded px-1.5 py-1 text-[11px] font-mono ${s.speed === v ? 'bg-sky-600 text-white' : 'text-slate-300 hover:bg-slate-700'}`}>{v}x</button>)}
+        <div className="flex items-center gap-2">
+          <Btn tone="primary" onClick={() => s.play()}>{s.running ? <><Pause size={14} strokeWidth={1.5} />일시정지</> : <><Play size={14} strokeWidth={1.5} />시작</>}</Btn>
+          <Btn tone="ghost" title="초기화" onClick={() => { s.initEngine(s.mode === 'LIVE' ? 'live' : 'sim'); s.play(false) }}><RotateCcw size={14} strokeWidth={1.5} /></Btn>
+          <div className="flex h-8 items-center rounded-lg bg-slate-800 p-0.5">
+            {[1, 2, 5, 10, 20].map(v => <button key={v} onClick={() => s.setSpeed(v)} className={`h-7 rounded-md px-2 font-mono text-[11px] transition-colors duration-150 ${s.speed === v ? 'bg-slate-600 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>{v}×</button>)}
           </div>
-          <div className="font-mono text-xs text-sky-300 w-[86px] text-right" title="시뮬레이션 시계">{eng ? fmtClock(eng.t) : '--:--:--'}</div>
+          <div className="w-[76px] text-right font-mono text-sm text-accent" title="시뮬레이션 시계">{eng ? fmtClock(eng.t) : '--:--:--'}</div>
         </div>
       )}
 
-      <div className="ml-auto flex items-center gap-1 [&_button]:px-2">
-        <Btn tone={s.showHeat ? 'primary' : 'ghost'} onClick={() => s.toggle('showHeat')} title="병목 히트맵"><Thermometer size={13} />히트맵</Btn>
-        <Btn tone={s.showNav ? 'primary' : 'ghost'} onClick={() => s.toggle('showNav')} title="AMR 주행 가능 영역(NavGrid)"><MapIcon size={13} />주행영역</Btn>
-        <Btn tone={s.showPorts ? 'primary' : 'ghost'} onClick={() => s.toggle('showPorts')} title="포트 표시"><Cable size={13} />포트</Btn>
-        <Btn tone={s.showWarn ? 'primary' : 'ghost'} onClick={() => s.toggle('showWarn')} title="경고 레이어"><Layers size={13} />경고레이어</Btn>
-        <span className="mx-1 h-5 w-px bg-slate-700" />
-        <Btn onClick={exportJson}><Download size={13} />JSON</Btn>
-        <Btn onClick={() => fileRef.current?.click()}><FileUp size={13} />불러오기</Btn>
+      <div className="ml-auto flex items-center gap-1">
+        {([['showHeat', '병목 히트맵', <Thermometer size={14} strokeWidth={1.5} />, '히트맵'], ['showNav', 'AMR 주행 가능 영역', <MapIcon size={14} strokeWidth={1.5} />, '주행영역'], ['showPorts', '포트 표시', <Cable size={14} strokeWidth={1.5} />, '포트'], ['showWarn', '경고 레이어', <Layers size={14} strokeWidth={1.5} />, '경고']] as const).map(([k, t, ic, l]) => (
+          <Btn key={k} tone={s[k] ? 'on' : 'ghost'} onClick={() => s.toggle(k)} title={t}>{ic}{l}</Btn>
+        ))}
+        <span className="mx-2 h-5 w-px bg-white/[0.08]" />
+        <Btn tone="ghost" onClick={exportJson} title="레이아웃 JSON 내보내기"><Download size={14} strokeWidth={1.5} />내보내기</Btn>
+        <Btn tone="ghost" onClick={() => fileRef.current?.click()} title="레이아웃 JSON 불러오기"><FileUp size={14} strokeWidth={1.5} />불러오기</Btn>
         <input ref={fileRef} type="file" accept=".json" hidden onChange={e => { const f = e.target.files?.[0]; if (f) importJson(f); e.target.value = '' }} />
-        <select title="샘플 레이아웃" value="" onChange={e => { if (e.target.value) s.loadSample(e.target.value as 'virtual' | 'basic') }} className="rounded bg-slate-800 px-1.5 py-1.5 text-xs text-slate-300">
-          <option value="">샘플…</option><option value="virtual">가상 DXF 센터</option><option value="basic">기본 샘플(AMR·소터)</option>
+        <select title="샘플 레이아웃" value="" onChange={e => { if (e.target.value) s.loadSample(e.target.value as 'virtual' | 'basic') }} className="h-8 rounded-lg border border-white/[0.08] bg-slate-800 px-2 text-xs text-slate-300">
+          <option value="">샘플 불러오기</option><option value="virtual">가상 DXF 센터</option><option value="basic">기본 샘플 (AMR·소터)</option>
         </select>
       </div>
     </div>
+  )
+}
+
+/** 좌측 아이콘 내비게이션 레일. 활성 항목은 바닥 라인 테이프처럼 앰버 띠로 표시 */
+export function NavRail() {
+  const mode = useWos(s => s.mode)
+  const setMode = useWos(s => s.setMode)
+  return (
+    <nav className="flex w-14 shrink-0 flex-col items-center gap-1 border-r border-white/[0.06] bg-slate-950 py-3" aria-label="시스템 메뉴">
+      <div className="mb-4 flex h-8 w-8 items-center justify-center" title="WOS · Warehouse Orchestration">
+        <svg width="22" height="22" viewBox="0 0 22 22" aria-label="WOS">
+          <rect x="1" y="1" width="9" height="9" rx="2" fill="#ededed" />
+          <rect x="12" y="1" width="9" height="9" rx="2" fill="none" stroke="#ededed" strokeWidth="1.5" />
+          <rect x="1" y="12" width="9" height="9" rx="2" fill="none" stroke="#ededed" strokeWidth="1.5" />
+          <rect x="12" y="12" width="9" height="9" rx="2" fill="#f2a516" />
+        </svg>
+      </div>
+      {MODES.map(m => {
+        const on = mode === m.id
+        return (
+          <button key={m.id} onClick={() => setMode(m.id)} aria-label={m.label} aria-current={on ? 'page' : undefined}
+            className={`group relative flex h-10 w-10 items-center justify-center rounded-lg transition-colors duration-150 ${on ? 'bg-slate-800 text-slate-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]' : 'text-slate-500 hover:bg-slate-900 hover:text-slate-200'}`}>
+            {on && <span className="absolute -left-2 top-2 bottom-2 w-[3px] rounded-r bg-accent" />}
+            {m.icon}
+            <span className="pointer-events-none absolute left-12 z-50 whitespace-nowrap rounded-lg border border-white/[0.08] bg-slate-800 px-2.5 py-1.5 text-xs text-slate-100 opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">{m.label}</span>
+          </button>
+        )
+      })}
+    </nav>
   )
 }

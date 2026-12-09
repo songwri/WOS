@@ -127,7 +127,7 @@ export const useWos = create<State>((set, get) => {
       const snap = findSnap(node, layout.nodes, layout.edges)
       if (snap) node = { ...node, x: node.x + snap.dx, y: node.y + snap.dy }
       const blocked = isBlocked(layout, node)
-      if (blocked.length) { get().toastMsg('⛔ 배치 차단: ' + blocked[0].msg); return }
+      if (blocked.length) { get().toastMsg('배치 차단: ' + blocked[0].msg); return }
       const nodes = [...layout.nodes, node]
       set({ layout: refresh({ ...layout, nodes }), selected: node.id })
       get().revalidate()
@@ -141,11 +141,11 @@ export const useWos = create<State>((set, get) => {
       if (snap) cand = { ...cand, x: cand.x + snap.dx, y: cand.y + snap.dy }
       const blocked = isBlocked({ ...layout, edges: deriveEdges(rest) }, cand)
       if (commit) {
-        if (blocked.length) { get().toastMsg('⛔ 배치 차단: ' + blocked[0].msg); return { snapped: !!snap, blocked } }
+        if (blocked.length) { get().toastMsg('배치 차단: ' + blocked[0].msg); return { snapped: !!snap, blocked } }
         const nodes = layout.nodes.map(q => (q.id === id ? cand : q))
         set({ layout: refresh({ ...layout, nodes }) })
         get().revalidate()
-        if (snap) get().toastMsg(`🧲 포트 결합: ${n.name} → ${layout.nodes.find(q => q.id === snap.toNode)?.name}`)
+        if (snap) get().toastMsg(`포트 결합: ${n.name} → ${layout.nodes.find(q => q.id === snap.toNode)?.name}`)
       } else {
         const nodes = layout.nodes.map(q => (q.id === id ? cand : q))
         set({ layout: { ...layout, nodes } })
@@ -162,7 +162,7 @@ export const useWos = create<State>((set, get) => {
       const n = layout.nodes.find(q => q.id === selected)!
       const cand = { ...n, rotation: rotateNode(n) }
       const b = isBlocked(layout, cand)
-      if (b.length) { get().toastMsg('⛔ 회전 불가: ' + b[0].msg); return }
+      if (b.length) { get().toastMsg('회전 불가: ' + b[0].msg); return }
       set({ layout: refresh({ ...layout, nodes: layout.nodes.map(q => (q.id === selected ? cand : q)) }) })
       get().revalidate()
     },
@@ -178,7 +178,7 @@ export const useWos = create<State>((set, get) => {
       const b = isBlocked(layout, cand)
       set({ layout: refresh({ ...layout, nodes: layout.nodes.map(q => (q.id === id ? cand : q)) }), live: null, sim: null })
       get().revalidate()
-      get().toastMsg(b.length ? `⚠ 모델 교체됨 — ${b[0].msg}` : `🔁 ${n.name} → ${m.vendor} ${m.name}`)
+      get().toastMsg(b.length ? `모델 교체됨, 확인 필요: ${b[0].msg}` : `모델 교체: ${n.name} → ${m.vendor} ${m.name}`)
     },
     genRacks: (area, modelId, aisleM) => {
       try {
@@ -187,7 +187,7 @@ export const useWos = create<State>((set, get) => {
         set({ layout: refresh({ ...layout, nodes: [...layout.nodes, ...r.nodes] }), live: null, sim: null })
         get().revalidate()
         return `랙 ${r.nodes.length}개 생성 · ${r.rows}열 · ${r.bays}베이 · 약 ${r.positions.toLocaleString()} 팔레트 위치${r.skipped ? ` · 기둥/설비 회피 구간 ${r.skipped}` : ''}`
-      } catch (e) { return '⛔ ' + (e as Error).message }
+      } catch (e) { return '생성 실패: ' + (e as Error).message }
     },
     importDxfText: (text, name, virtual = false) => {
       try {
@@ -313,7 +313,7 @@ export const useWos = create<State>((set, get) => {
     release: () => {
       get().initEngine('live')
       set({ mode: 'LIVE', running: true, selected: null })
-      get().toastMsg('🚀 현장 작업 지시(Release) 실행 — 현재 제어 파라미터로 관제를 시작합니다')
+      get().toastMsg('현장 작업 지시(Release) 실행 · 현재 파라미터로 관제를 시작합니다')
     },
     fault: id => { get().live?.injectFault(id); get().sim?.injectFault(id); set({ tick: get().tick + 1 }) },
     comm: id => { (get().mode === 'SIM' ? get().sim : get().live)?.injectComm(id); set({ tick: get().tick + 1 }) },
