@@ -29,6 +29,8 @@ interface State {
   // 시뮬레이션
   live: Engine | null; sim: Engine | null
   running: boolean; speed: number; tick: number
+  frac: number                       // 다음 1초 스텝까지의 진행분 (렌더 보간)
+  cam: { yaw: number; pitch: number } // 2.5D 카메라 (도)
   accel: number; autoReroute: boolean
   simReport: SimReport | null; simProgress: number | null
   calib: Pending
@@ -71,6 +73,8 @@ interface State {
   play: (b?: boolean) => void
   setSpeed: (s: number) => void
   advance: (frameDt: number) => void
+  seek: (toSec: number) => void
+  setCam: (c: Partial<{ yaw: number; pitch: number }>) => void
   fastRun: () => void
   release: () => void
   fault: (id: string) => void
@@ -102,7 +106,7 @@ export const useWos = create<State>((set, get) => {
     orders: initOrders, batches: [{ round: 1, count: 1500, urgentPct: 3, cutoffMin: 180 }],
     selected: null, toast: null, issues: [],
     showHeat: false, showNav: false, showPorts: true, showWarn: true,
-    live: null, sim: null, running: false, speed: 10, tick: 0, accel: 1, autoReroute: true,
+    live: null, sim: null, running: false, speed: 10, tick: 0, frac: 0, cam: { yaw: 0, pitch: 48 }, accel: 1, autoReroute: true,
     simReport: null, simProgress: null, calib: { calibrating: 0, pts: [] },
     modelsVer: 0, rackArea: { x: 4, y: 54, w: 44, h: 9.6 }, areaPick: null,
     dxf: { name: 'virtual-center.dxf (가상)', text: v0.text, virtual: true, report: v0.report }, dxfRules: [], dxfRackModel: 'vc.rack.double-deep', dxfKeepNodes: false,
@@ -290,11 +294,24 @@ export const useWos = create<State>((set, get) => {
       const e = mode === 'LIVE' ? live : mode === 'SIM' ? sim : null
       if (!e) return
       e.sync(layout, global); e.accel = accel; e.autoReroute = autoReroute
-      const steps = Math.max(1, Math.round(frameDt * speed))
+      // 배속 = 실시간 1초당 시뮬레이션 초. 소수분은 누적해 렌더 보간에 사용
+      const acc = get().frac + frameDt * speed
+      const steps = Math.min(3000, Math.floor(acc))
       for (let i = 0; i < steps; i++) e.step(1)
-      if (e.isFinished() && mode === 'SIM') set({ running: false, simReport: { report: e.report(), at: e.t } })
-      set({ tick: get().tick + 1 })
+      const done = e.isFinished()
+      if (done && mode === 'SIM') set({ running: false, simReport: { report: e.report(), at: e.t } })
+      set({ tick: get().tick + 1, frac: done ? 0 : acc - Math.floor(acc) })
     },
+    seek: toSec => {
+      const { mode, live, sim, layout, global } = get()
+      const e = mode === 'LIVE' ? live : mode === 'SIM' ? sim : null
+      if (!e || toSec <= e.t) return
+      e.sync(layout, global)
+      while (e.t < toSec && !e.isFinished()) e.step(1)
+      set({ tick: get().tick + 1, frac: 0 })
+      if (e.isFinished() && mode === 'SIM') set({ running: false, simReport: { report: e.report(), at: e.t } })
+    },
+    setCam: c => set({ cam: { ...get().cam, ...c } }),
     fastRun: () => {
       get().initEngine('sim')
       const e = get().sim!

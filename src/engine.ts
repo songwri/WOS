@@ -1,7 +1,8 @@
 import { CATALOG, HEALTH_BASE, levelFactor } from './catalog'
-import { footprint } from './geometry'
-import { resolveSpec } from './models/registry'
-import { cumLen, dropPoint, FloorNav, newCrewStats, pathLen, pickFaces, type CrewRT, type CrewWorker, type Pt, type Seg } from './crew'
+import { footprint, portWorld } from './geometry'
+import { portsOf, resolveSpec } from './models/registry'
+import { crewPose, cumLen, dropPoint, FloorNav, newCrewStats, pathLen, pickFaces, type AgentKind, type CrewRT, type CrewWorker, type Pt, type Seg } from './crew'
+import { deriveAisles, newTrafficStats, resolveTraffic, type Aisle, type TrafficEntry, type TrafficRules } from './traffic'
 import { levelOrders, mulberry32 } from './orders'
 import type { Alarm, EquipNode, GlobalParams, HealthLevel, Order, WarehouseLayout } from './types'
 
@@ -11,7 +12,9 @@ export interface Task {
   prefetched: boolean; enteredAt: number; exception: boolean
   slot?: boolean           // DAS 셀 점유 중
 }
-interface Serving { task: Task; start: number; finish: number; blocked: boolean }
+interface Serving { task: Task; start: number; finish: number; blocked: boolean; endSeg?: Seg }
+/** 차량 플릿(지게차·AMR): 서비스 1건 = 실제 주행 1회 */
+export interface FleetRT { kind: AgentKind; agents: CrewWorker<Task>[]; home: Pt }
 interface Transit { task: Task; from: string; to: string; depart: number; arrive: number; loop?: boolean }
 
 export interface Health {
@@ -30,6 +33,10 @@ export interface RT {
   slotsUsed: number; slotReleases: number[]; held: Task[]; heldSince: number; slotInt: number; slotPeak: number; batches: number; overflowRouted: number
   splits: number; toteOverflows: number; zoneVisits: number; procSec: number; procN: number
   crew?: CrewRT<Task>              // 카트 피킹 작업조: 작업자 에이전트
+  fleet?: FleetRT                  // 지게차·AMR 에이전트
+  arrived: number                  // 할당(투입)된 작업 누계
+  byWave: Map<number, [number, number]>   // 웨이브별 [할당, 처리]
+  tHold: number                    // 소속 에이전트 교통 대기 누계(초)
   h: Health
 }
 export interface Sample { t: number; progress: number; uph: number; wip: number; auto: number; manual: number; sorter: number; transport: number }
@@ -37,9 +44,12 @@ export interface Kpi {
   total: number; done: number; progress: number; uph: number; wip: number; exceptions: number; late: number
   etaSec: number; urgentDone: number; urgentTotal: number; urgentAvgLeadSec: number
   utilByCat: Record<string, number>; finishedAt: number | null; waveReleased: number; waveTotal: number
+  waiting: number; queued: number; lastCutoff: number; nextCutoff: number | null; workers: number
 }
 
 const EDGE_SPEED = 3.0
+const AGENT_TYPES = new Set<EquipNode['type']>(['PICK_CREW', 'PALLET_RACK', 'AGV_FLEET', 'GTP_AMR'])
+const FLEET_KIND: Partial<Record<EquipNode['type'], AgentKind>> = { PALLET_RACK: 'FORK', AGV_FLEET: 'AMR', GTP_AMR: 'AMR' }
 const ids = (n: EquipNode) => n.id
 
 export class Engine {
@@ -74,6 +84,8 @@ export class Engine {
   nav: FloorNav | null = null
   private navKey = ''
   private faces = new Map<string, Pt[]>()
+  aisles: Aisle[] = []
+  traffic = newTrafficStats()
 
   constructor(layout: WarehouseLayout, orders: Order[], gp: GlobalParams, seed = 42) {
     this.rnd = mulberry32(seed)
@@ -109,7 +121,7 @@ export class Engine {
       for (const e of layout.edges) { if (!this.outs.has(e.fromNode)) this.outs.set(e.fromNode, []); this.outs.get(e.fromNode)!.push(e.toNode) }
     }
     const gk = layout.nodes.map(n => { const r = footprint(n); return `${n.id}:${r.x.toFixed(1)},${r.y.toFixed(1)},${r.w.toFixed(1)},${r.h.toFixed(1)}` }).join('|') + `|${layout.widthMeters}x${layout.heightMeters}`
-    if (layout.nodes.some(n => n.type === 'PICK_CREW') && gk !== this.navKey) { this.navKey = gk; this.nav = new FloorNav(layout); this.faces.clear() }
+    if (layout.nodes.some(n => AGENT_TYPES.has(n.type)) && gk !== this.navKey) { this.navKey = gk; this.nav = new FloorNav(layout); this.faces.clear(); this.aisles = deriveAisles(layout) }
     for (const n of layout.nodes) if (!this.rt.has(n.id)) this.rt.set(n.id, this.makeRT(n))
     for (const id of [...this.rt.keys()]) if (!this.nodeMap.has(id)) this.rt.delete(id)
   }
@@ -125,6 +137,7 @@ export class Engine {
       id: n.id, type: n.type, queue: [], serving: [], busySec: 0, blockedSec: 0, done: 0, emaUtil: 0, emaQ: 0, peakQ: 0, qInt: 0,
       sleepSec: 0, idleFor: 0, sleeping: false, lastSku: -1, material: 100, stoppedUntil: 0, palletBoxes: 0, recirc: 0, rejects: 0, chutePeak: 0, h,
       slotsUsed: 0, slotReleases: [], held: [], heldSince: 0, slotInt: 0, slotPeak: 0, batches: 0, overflowRouted: 0, splits: 0, toteOverflows: 0, zoneVisits: 0, procSec: 0, procN: 0,
+      arrived: 0, byWave: new Map(), tHold: 0,
     }
     this.updateHealth(n, rt, 0, true)
     return rt
@@ -303,6 +316,8 @@ export class Engine {
     const n = this.nodeMap.get(id), rt = this.rt.get(id)
     if (!n || !rt) return
     t.enteredAt = this.t
+    rt.arrived++
+    const bw = rt.byWave.get(t.wave); if (bw) bw[0]++; else rt.byWave.set(t.wave, [1, 0])
     if (n.type === 'DAS_WALL' && this.dasRule(n)?.slotAssign === 'ORDER_FIXED') { rt.slotsUsed++; t.slot = true }
     if (rt.sleeping) { rt.sleeping = false }
     rt.idleFor = 0
@@ -581,6 +596,7 @@ export class Engine {
       if (das) this.dasTick(n, rt, das)
       // 고장 중: 진행 정지
       if (rt.h.level === 'FAULT') for (const s of rt.serving) s.finish += dt
+      if (rt.fleet) { this.fleetSync(n, rt); for (const s of rt.serving) if (s.endSeg) s.finish = Math.max(s.finish, s.endSeg.t1) }
       // 포장재 소진
       if (n.type === 'PACKING' && rt.material <= 0 && this.t >= rt.stoppedUntil) { rt.material = 100; this.clear(n.id, 'material') }
       // 완료 처리
@@ -589,14 +605,14 @@ export class Engine {
           const s = rt.serving[i]
           if (s.finish > this.t) continue
           if (das?.releaseMode === 'WALL_BATCH') {         // 셀 완료 → 일괄 출고 대기 (셀 계속 점유, 작업자는 해제)
-            rt.serving.splice(i, 1); rt.done++
+            rt.serving.splice(i, 1); this.markDone(rt, s.task)
             if (!rt.held.length) rt.heldSince = this.t
             rt.held.push(s.task); continue
           }
           const r = this.route(n, rt, s.task)
           if (r.k === 'blocked') { s.blocked = true; rt.blockedSec += dt; continue }
           if (das) this.releaseSlot(rt, s.task, das.slotClearSec)
-          rt.serving.splice(i, 1); rt.done++
+          rt.serving.splice(i, 1); this.markDone(rt, s.task)
           s.task.extra = 0
           if (n.type === 'PACKING') { rt.material -= 0.06; if (rt.material <= this.num(n, 'materialWarnPct', 15)) this.raise(n.id, 'material', 'WARNING', `${n.name}: 포장재 잔량 ${Math.max(0, rt.material).toFixed(0)}% (임계 ${this.num(n, 'materialWarnPct', 15)}%)`, '테이프/박스/비닐 보충 필요. 소진 시 라인이 정지됩니다.'); if (rt.material <= 0) rt.stoppedUntil = this.t + 90 }
           if (n.type === 'GTP_STATION' || n.type === 'QPS_ZONE') rt.lastSku = s.task.order.skuKey
@@ -614,7 +630,11 @@ export class Engine {
           if (das?.slotAssign === 'DYNAMIC' && rt.slotsUsed >= this.num(n, 'slots', 48)) break   // 동적 할당: 빈 셀 없으면 대기
           const tk = this.takeNext(n, rt)
           if (das?.slotAssign === 'DYNAMIC') { rt.slotsUsed++; tk.slot = true }
-          rt.serving.push({ task: tk, start: this.t, finish: this.t + this.svcTime(n, rt, tk), blocked: false })
+          if (FLEET_KIND[n.type] && this.nav) {
+            const seg = this.planVehicle(n, rt, tk)
+            rt.procSec += seg.t1 - this.t; rt.procN++
+            rt.serving.push({ task: tk, start: this.t, finish: seg.t1, blocked: false, endSeg: seg })
+          } else rt.serving.push({ task: tk, start: this.t, finish: this.t + this.svcTime(n, rt, tk), blocked: false })
         }
       }
       // 통계
@@ -650,6 +670,7 @@ export class Engine {
       }
     }
     this._load = srvTot ? busyTot / srvTot : 0
+    this.trafficTick(dt)
 
     // 샘플링
     if (this.t - this.lastSample >= 30) {
@@ -729,7 +750,7 @@ export class Engine {
     if (!this.nav) { this.nav = new FloorNav(this.layout); this.faces.clear() }
     const crew = (rt.crew ??= { workers: [], stats: newCrewStats(), carried: 0, home: this.crewHome(n) })
     const want = this.servers(n, rt)
-    while (crew.workers.length < want) crew.workers.push({ idx: crew.workers.length, segs: [], tasks: [], dest: null, waiting: false, lastPose: crew.home })
+    while (crew.workers.length < want) crew.workers.push({ idx: crew.workers.length, segs: [], tasks: [], dest: null, waiting: false, lastPose: crew.home, kind: 'PERSON' })
     if (crew.workers.length > want) crew.workers = crew.workers.filter((w, i) => i < want || w.segs.length > 0)
     const cap = Math.max(1, Math.round(this.num(n, 'cartCapacity', 4)))
     const waitLim = this.num(n, 'batchWaitSec', 45)
@@ -749,7 +770,7 @@ export class Engine {
           }
           w.waiting = false
           for (const tk of w.tasks) { if (dest) this.enqueue(dest.id, tk); else this.complete(tk, false) }
-          crew.carried -= w.tasks.length; crew.stats.orders += w.tasks.length; rt.done += w.tasks.length
+          crew.carried -= w.tasks.length; crew.stats.orders += w.tasks.length; for (const tk of w.tasks) this.markDone(rt, tk)
           w.tasks = []
         }
         w.segs.shift()
@@ -763,11 +784,160 @@ export class Engine {
         }
       }
       const cur = w.segs.find(q => q.t0 <= this.t && this.t < q.t1)
-      const st = w.waiting ? 'WAIT' : cur ? cur.kind : 'IDLE'
+      const st = w.waiting ? 'WAIT' : cur ? (cur.path && w.hold ? 'HOLD' : cur.kind) : 'IDLE'
       crew.stats.sec[st] += dt
       if (st !== 'IDLE') busy++
     }
     return busy
+  }
+
+  private markDone(rt: RT, tk: Task) {
+    rt.done++
+    const bw = rt.byWave.get(tk.wave); if (bw) bw[1]++
+  }
+
+  // ───────── 차량 플릿 (지게차·이송 AMR·GTP AMR): 실제 주행 경로 = 서비스 시간
+  trafficRules(): TrafficRules {
+    const g = this.gp
+    return { aisleCapPerson: g.aisleCapPerson ?? 4, aisleCapVehicle: g.aisleCapVehicle ?? 1, noMixAisle: g.noMixAisle ?? true, deadlockSec: g.deadlockSec ?? 15, replanSec: g.replanSec ?? 4 }
+  }
+  private fleetCount(n: EquipNode) {
+    const v = n.type === 'PALLET_RACK' ? this.num(n, 'forklifts', 2) : n.type === 'AGV_FLEET' ? this.num(n, 'robotCount', 8) : this.num(n, 'robots', 10)
+    return Math.max(1, Math.min(60, Math.round(v)))
+  }
+  private inward(n: EquipNode, p: Pt, d: number): Pt {
+    const r = footprint(n), cx = r.x + r.w / 2, cy = r.y + r.h / 2
+    const dx = cx - p.x, dy = cy - p.y, l = Math.hypot(dx, dy) || 1
+    return { x: p.x + (dx / l) * d, y: p.y + (dy / l) * d }
+  }
+  private snapPt(p: Pt): Pt { const s = this.nav?.snap(p); return s && this.nav ? this.nav.center(s) : p }
+  private parkSpot(n: EquipNode, i: number): Pt {
+    const r = footprint(n)
+    if (n.type === 'PALLET_RACK') {
+      const horiz = r.w >= r.h, gap = 2.4
+      const ends: Pt[] = horiz ? [{ x: r.x - 1.6, y: r.y + r.h / 2 }, { x: r.x + r.w + 1.6, y: r.y + r.h / 2 }] : [{ x: r.x + r.w / 2, y: r.y - 1.6 }, { x: r.x + r.w / 2, y: r.y + r.h + 1.6 }]
+      const e = ends.find(p => this.nav?.isFree(p)) ?? ends[0]
+      const sgn = e === ends[0] ? -1 : 1
+      return this.snapPt(horiz ? { x: e.x + sgn * gap * i, y: e.y } : { x: e.x, y: e.y + sgn * gap * i })
+    }
+    if (n.type === 'AGV_FLEET') {
+      const cols = Math.max(1, Math.floor((r.w - 1) / 1.4))
+      return { x: r.x + 0.8 + (i % cols) * 1.4, y: r.y + r.h - 0.8 - Math.floor(i / cols) * 1.4 }
+    }
+    const rows = Math.max(1, Math.floor((r.h - 1) / 1.2))
+    return { x: r.x + 0.7 + Math.floor(i / rows) * 1.2, y: r.y + 0.7 + (i % rows) * 1.2 }
+  }
+  private ensureFleet(n: EquipNode, rt: RT) {
+    const kind = FLEET_KIND[n.type]!
+    const f = (rt.fleet ??= { kind, agents: [], home: this.parkSpot(n, 0) })
+    const want = this.fleetCount(n)
+    while (f.agents.length < want) { const i = f.agents.length, park = this.parkSpot(n, i); f.agents.push({ idx: i, segs: [], tasks: [], dest: null, waiting: false, lastPose: park, kind, park }) }
+    if (f.agents.length > want) f.agents = f.agents.filter((a, i) => i < want || a.segs.length > 0)
+    return f
+  }
+  private fleetSync(n: EquipNode, rt: RT) {
+    const f = this.ensureFleet(n, rt)
+    for (const w of f.agents) while (w.segs.length && w.segs[0].t1 <= this.t) {
+      const q = w.segs.shift()!
+      w.lastPose = q.at ?? q.path![q.path!.length - 1]
+      if (q.kind === 'DROP' && !q.ret) w.tasks = []
+    }
+  }
+  /** 랙 정면(통로 쪽) 베이 위치 */
+  private rackBays(n: EquipNode): Pt[] {
+    const hit = this.faces.get(n.id); if (hit) return hit
+    const r = footprint(n), horiz = r.w >= r.h, off = Math.min(1.6, this.num(n, 'aisleM', 3.2) / 2)
+    const step = Math.max(1.8, this.num(n, 'bayWidthM', 2.7)), len = horiz ? r.w : r.h
+    const pts: Pt[] = []
+    for (let s = step / 2; s < len; s += step) {
+      const sides: Pt[] = horiz ? [{ x: r.x + s, y: r.y - off }, { x: r.x + s, y: r.y + r.h + off }] : [{ x: r.x - off, y: r.y + s }, { x: r.x + r.w + off, y: r.y + s }]
+      for (const p of sides) if (this.nav?.isFree(p)) pts.push(p)
+    }
+    if (!pts.length) pts.push(this.parkSpot(n, 0))
+    this.faces.set(n.id, pts)
+    return pts
+  }
+  private planVehicle(n: EquipNode, rt: RT, tk: Task): Seg {
+    const f = this.ensureFleet(n, rt)
+    // 복귀 중이거나 대기 중인 차량을 우선 배차
+    let w = f.agents.find(a => a.segs.every(q => q.ret))
+    let t = this.t, cur: Pt
+    if (w) {
+      if (w.segs.length) { const p = crewPose(w, this.t, f.home); w.segs = []; cur = { x: p.x, y: p.y } } else cur = w.park ?? w.lastPose
+    } else {
+      w = f.agents.reduce((a, b) => (a.segs.at(-1)?.t1 ?? 0) <= (b.segs.at(-1)?.t1 ?? 0) ? a : b)
+      const last = w.segs.at(-1)!
+      t = Math.max(t, last.t1); cur = last.at ?? last.path![last.path!.length - 1]
+    }
+    const r = footprint(n), useNav = n.type !== 'GTP_AMR' && !!this.nav
+    const segs: Seg[] = []
+    const move = (to: Pt, kind: 'WALK' | 'CART', v: number, ret = false) => {
+      // GTP 필드: 격자 주행. 스테이션 진입은 수평 마지막(세로 먼저), 이탈은 수평 먼저 → 스테이션 열을 막지 않음
+      const yFirst = to.x >= r.x + r.w - 1.5 ? true : cur.x >= r.x + r.w - 1.5 ? false : w!.idx % 2 === 0
+      const path = useNav ? this.nav!.path(cur, to) : (yFirst ? [cur, { x: cur.x, y: to.y }, to] : [cur, { x: to.x, y: cur.y }, to])
+      const dur = Math.max(0.5, pathLen(path) / v)
+      segs.push({ kind, t0: t, t1: t + dur, path, cum: cumLen(path), ret, nav: useNav })
+      t += dur; cur = to
+    }
+    const dwell = (kind: 'PICK' | 'DROP', sec: number, ret = false) => { const q: Seg = { kind, t0: t, t1: t + sec, at: cur, ret }; segs.push(q); t += sec; return q }
+    let end: Seg
+    if (n.type === 'PALLET_RACK') {
+      const v = this.num(n, 'forkSpeedMps', 2.2) * 0.8
+      const lift = ((this.num(n, 'levels', 5) * this.num(n, 'levelHeightM', 1.5)) / 2 / this.num(n, 'liftSpeedMps', 0.4)) * 2
+      const bays = this.rackBays(n), stops = Math.max(1, Math.min(3, Math.round(Math.sqrt(tk.order.lines))))
+      for (let i = 0; i < stops; i++) {
+        move(bays[Math.floor(this.rnd() * bays.length)], i ? 'CART' : 'WALK', v)
+        dwell('PICK', (lift + this.num(n, 'handlingSec', 30)) * this.noise(0.2) * (i ? 0.7 : 1))
+      }
+      move(w.park!, 'CART', v)
+      end = dwell('DROP', 8)
+    } else if (n.type === 'AGV_FLEET') {
+      const sens = this.num(n, 'deadlockSensitivity', 0.5), v = this.num(n, 'maxSpeedMps', 1.5) * (1 - 0.12 * sens)
+      const ports = portsOf(n)
+      const pin = ports.filter(p => p.direction === 'IN'), pout = ports.find(p => p.direction === 'OUT')
+      const a = pin.length ? this.inward(n, portWorld(n, pin[tk.id % pin.length]), 0.9) : { x: r.x + 1, y: r.y + r.h / 2 }
+      const b = pout ? this.inward(n, portWorld(n, pout), 0.9) : { x: r.x + r.w - 1, y: r.y + r.h / 2 }
+      move(a, 'WALK', v); dwell('PICK', 4)
+      // 이송 구간 거리: 할당 가중치(동선·방문 최소화)가 반영된 경로 길이. 구역 안에서는 순환 주행으로 표현
+      const aw = this.num(n, 'weightDistance', 0.4), bw = this.num(n, 'weightStationVisit', 0.3), sum = aw + bw + this.num(n, 'weightWaitTime', 0.3) || 1
+      const route = 65 * (1 - 0.35 * (aw / sum)) * (1 - 0.22 * (bw / sum))
+      const t0 = t, s0 = segs.length
+      for (let k = 0; k < 2; k++) move({ x: r.x + 1 + this.rnd() * (r.w - 2), y: r.y + 1 + this.rnd() * (r.h - 2) }, 'CART', v)
+      move(b, 'CART', v)
+      const need = route / v, got = t - t0
+      if (got < need) { const f = need / got; let tt = t0; for (const q of segs.slice(s0)) { const d = (q.t1 - q.t0) * f; q.t0 = tt; q.t1 = tt + d; tt += d } t = tt }
+      const pDead = 0.05 * Math.pow(this.num(n, 'robotCount', 8) / 12, 1.5) * (1 - 0.85 * sens)
+      if (this.rnd() < pDead) dwell('PICK', 22)        // 교차로 교착 해소 대기
+      end = dwell('DROP', 4)
+      move(w.park!, 'WALK', v, true)
+    } else {
+      const v = this.num(n, 'maxSpeedMps', 1.5), liftS = this.num(n, 'podLiftSec', 4)
+      const pout = portsOf(n).find(p => p.direction === 'OUT')
+      const stn = pout ? this.inward(n, portWorld(n, pout), 1.0) : { x: r.x + r.w - 1, y: r.y + r.h / 2 }
+      const trips = Math.max(1, Math.min(3, Math.round(tk.order.lines / this.num(n, 'podHitRate', 1.6))))
+      const lane = (x: number, y: number): Pt => ({ x: r.x + 2.6 + Math.round(x * (r.w - 4.4) / 1.2) * 1.2, y: r.y + 1 + Math.round(y * (r.h - 2) / 1.2) * 1.2 })
+      end = segs[0]
+      for (let i = 0; i < trips; i++) {
+        move(lane(this.rnd(), this.rnd()), 'WALK', v); dwell('PICK', liftS)
+        const spots = Math.max(1, Math.floor((r.h - 1.2) / 1.3)), k = (w.idx + i) % spots
+        move({ x: stn.x, y: r.y + 0.6 + 0.65 + k * 1.3 }, 'CART', v)
+        end = dwell('DROP', 6 + liftS * this.noise(0.15))
+      }
+      move(w.park!, 'WALK', v, true)
+    }
+    w.segs.push(...segs); w.tasks = [tk]
+    return end
+  }
+  private trafficTick(dt: number) {
+    const entries: TrafficEntry[] = []
+    for (const n of this.layout.nodes) {
+      const rt = this.rt.get(n.id); if (!rt) continue
+      if (rt.crew) for (const w of rt.crew.workers) entries.push({ w, home: rt.crew.home, nodeId: n.id, nav: this.nav, frozen: false })
+      if (rt.fleet) for (const w of rt.fleet.agents) entries.push({ w, home: rt.fleet.home, nodeId: n.id, nav: n.type === 'GTP_AMR' ? null : this.nav, frozen: rt.h.level === 'FAULT', selfPass: n.type === 'AGV_FLEET' })
+    }
+    if (!entries.length) return
+    const held = resolveTraffic(entries, this.t, dt, this.aisles, this.trafficRules(), this.traffic)
+    for (const [id, sec] of held) { const r = this.rt.get(id); if (r) r.tHold += sec }
   }
 
   private releaseSlot(rt: RT, t: Task, clearSec: number) {
@@ -861,9 +1031,21 @@ export class Engine {
       urgentAvgLeadSec: this.urgentDone ? this.urgentLeadSum / this.urgentDone : 0,
       utilByCat: { auto: cat(n => n.type === 'ASRS_SHUTTLE' || n.type === 'GTP_AMR'), manual: cat(n => n.type === 'MANUAL_ZONE' || n.type === 'PALLET_RACK' || n.type === 'PICK_CREW'), sorter: cat(n => n.type === 'SORTER' || n.type === 'DAS_WALL'), transport: cat(n => n.type === 'AGV_FLEET' || n.type === 'CONVEYOR'), pick: cat(n => ['GTP_STATION', 'QPS_ZONE', 'DPS_ZONE', 'WORKBENCH'].includes(n.type)), pack: cat(n => n.type === 'PACKING' || n.type === 'PALLETIZER') },
       finishedAt: this.finishedAt, waveReleased: this.waveReleased, waveTotal: this.waves.length,
+      waiting: this.waves.slice(this.waveReleased).reduce((s, w) => s + w.length, 0) + this.scheduled.length,
+      queued: [...this.rt.values()].reduce((s, r) => s + r.queue.length, 0),
+      lastCutoff: this._cut.last, nextCutoff: this.nextCutoff(),
+      workers: this.layout.nodes.reduce((s, n) => s + (['MANUAL_ZONE', 'PICK_CREW', 'GTP_STATION', 'QPS_ZONE', 'WORKBENCH', 'DAS_WALL'].includes(n.type) ? this.num(n, 'workers', 0) : n.type === 'ASRS_SHUTTLE' ? this.num(n, 'assignedWorkers', 0) : n.type === 'DPS_ZONE' ? this.num(n, 'zones', 0) : n.type === 'PALLET_RACK' ? this.num(n, 'forklifts', 0) : 0), 0),
     }
   }
 
+  private _cut = { last: 0, ver: -1 }
+  /** 미완료 오더 중 가장 가까운 마감 */
+  private nextCutoff(): number | null {
+    if (this._cut.ver !== this.tasks.length) { this._cut = { last: Math.max(0, ...this.tasks.map(t => t.order.cutoffSec)), ver: this.tasks.length } }
+    let m = Infinity
+    for (const t of this.tasks) if (t.order.status !== 'DONE' && t.order.status !== 'EXCEPTION' && t.order.cutoffSec < m) m = t.order.cutoffSec
+    return isFinite(m) ? m : null
+  }
   /** 병목 압력(0~1): 히트맵용 */
   pressure(id: string): number {
     const rt = this.rt.get(id), n = this.nodeMap.get(id)
@@ -895,6 +1077,8 @@ export class Engine {
         avgProcSec: rt.procN ? rt.procSec / rt.procN : 0,
         das: n.type === 'DAS_WALL' ? { slotUtil: rt.slotInt / (slots * el), slotPeak: rt.slotPeak, slots, batches: rt.batches, overflowRouted: rt.overflowRouted } : undefined,
         dps: n.type === 'DPS_ZONE' ? { splits: rt.splits, toteOverflows: rt.toteOverflows, avgZones: rt.procN ? rt.zoneVisits / rt.procN : 0 } : undefined,
+        traffic: rt.fleet || rt.crew ? { agents: (rt.fleet?.agents.length ?? rt.crew?.workers.length ?? 0), holdSec: rt.tHold, kind: rt.fleet?.kind ?? 'PERSON' } : undefined,
+        arrived: rt.arrived,
         crew: rt.crew ? (() => { const c = rt.crew!.stats, tot = Object.values(c.sec).reduce((a, b) => a + b, 0) || 1; return { workers: rt.crew!.workers.length, trips: c.trips, orders: c.orders, picks: c.picks, walkM: c.walkM, cartM: c.cartM, mPerOrder: c.orders ? (c.walkM + c.cartM) / c.orders : 0, secPerOrder: c.orders ? (tot - c.sec.IDLE) / c.orders : 0, share: Object.fromEntries(Object.entries(c.sec).map(([k, v]) => [k, v / tot])) as Record<string, number> } })() : undefined,
       }
     })
@@ -910,6 +1094,6 @@ export class Engine {
     }
     if (this.exceptionCount) advice.push(`소터 리젝트 ${this.exceptionCount}건: 슈트 용량 또는 최대 재순환 횟수를 상향하세요.`)
     if (this.lateCount) advice.push(`마감 초과 ${this.lateCount}건: 배분 비율·웨이브 크기를 조정하거나 병목 설비 용량을 늘리세요.`)
-    return { kpi: k, rows, ranked, advice, finishedAt: this.finishedAt, t: this.t, avgUph: this.t > 0 ? (this.doneCount / this.t) * 3600 : 0, peakUph: Math.max(0, ...this.samples.map(s => s.uph)) }
+    return { kpi: k, rows, ranked, advice, traffic: { ...this.traffic, aisles: this.aisles.length }, finishedAt: this.finishedAt, t: this.t, avgUph: this.t > 0 ? (this.doneCount / this.t) * 3600 : 0, peakUph: Math.max(0, ...this.samples.map(s => s.uph)) }
   }
 }

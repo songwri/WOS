@@ -137,6 +137,15 @@ function GlobalPanel() {
           </select>
         </label>
       </Section>
+      <Section title="교통 규칙">
+        <Slider label="통로당 작업자 정원" value={g.aisleCapPerson ?? 4} min={1} max={10} step={1} unit="명" onChange={v => s.setGlobal({ aisleCapPerson: v })} />
+        <Slider label="통로당 차량 정원" value={g.aisleCapVehicle ?? 1} min={1} max={4} step={1} unit="대" onChange={v => s.setGlobal({ aisleCapVehicle: v })} />
+        <label className="mb-3 flex h-8 items-center justify-between text-xs text-slate-300">사람·차량 통로 혼재 금지
+          <input type="checkbox" checked={g.noMixAisle ?? true} onChange={ev => s.setGlobal({ noMixAisle: ev.target.checked })} className="accent-[#1e8fff]" />
+        </label>
+        <Slider label="우회 재탐색" value={g.replanSec ?? 4} min={1} max={20} step={1} unit="초" onChange={v => s.setGlobal({ replanSec: v })} />
+        <Slider label="교착 강제 해소" value={g.deadlockSec ?? 15} min={5} max={60} step={1} unit="초" onChange={v => s.setGlobal({ deadlockSec: v })} />
+      </Section>
     </>
   )
 }

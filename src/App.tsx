@@ -15,7 +15,8 @@ export default function App() {
   useEffect(() => { useWos.getState().revalidate() }, [])
   useEffect(() => {
     if (!running) return
-    const id = setInterval(() => useWos.getState().advance(0.1), 100)
+    let last = performance.now()
+    const id = setInterval(() => { const now = performance.now(); useWos.getState().advance(Math.min(0.25, (now - last) / 1000)); last = now }, 50)
     return () => clearInterval(id)
   }, [running])
   useEffect(() => {

@@ -1,5 +1,6 @@
 import type * as React from 'react'
-import { crewPose, STATE_COLOR, STATE_KO } from '../crew'
+import { crewPose, STATE_COLOR, STATE_KO, VEH_STATE_KO, type CrewWorker } from '../crew'
+import { KIND_KO } from '../traffic'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { buildNavGrid, clearancesOf, footprint, portWorld, rotLocal } from '../geometry'
 import { portsOf, resolveSpec } from '../models/registry'
@@ -7,10 +8,12 @@ import type { EquipNode } from '../types'
 import { activeEngine, useWos } from '../store'
 import type { RT } from '../engine'
 
-const C30 = 0.866
 export type Proj = (x: number, y: number, z?: number) => [number, number]
 const mk2d: Proj = (x, y) => [x, y]
-const mkIso: Proj = (x, y, z = 0) => [(x - y) * C30, (x + y) * 0.5 - z * 0.75]
+const D2R = Math.PI / 180
+/** 2.5D 카메라: 방위(yaw)로 평면 회전 후 부각(pitch)만큼 기울여 투영. pitch 90° = 평면도 */
+const camTrig = (c: { yaw: number; pitch: number }) => ({ cy: Math.cos(c.yaw * D2R), sy: Math.sin(c.yaw * D2R), sp: Math.sin(c.pitch * D2R), cp: Math.cos(c.pitch * D2R) })
+const mkCam = (c: { yaw: number; pitch: number }): Proj => { const { cy, sy, sp, cp } = camTrig(c); return (x, y, z = 0) => [x * cy - y * sy, (x * sy + y * cy) * sp - z * cp] }
 
 const shade = (hex: string, f: number) => {
   const n = parseInt(hex.slice(1), 16)
@@ -33,30 +36,53 @@ export default function Canvas() {
   const [drag, setDrag] = useState<Drag | null>(null)
   const [dragBlocked, setDragBlocked] = useState(false)
   const pan = useRef<{ x: number; y: number; tx: number; ty: number } | null>(null)
-  const proj = view === 'ISO' ? mkIso : mk2d
+  const orbit = useRef<{ x: number; y: number; yaw: number; pitch: number; wx: number; wy: number } | null>(null)
+  const cam = st.cam
+  const trig = camTrig(cam)
+  const proj = useMemo(() => (view === 'ISO' ? mkCam(cam) : mk2d), [view, cam])
+  const depth = (x: number, y: number) => (view === 'ISO' ? x * trig.sy + y * trig.cy : y)
   const eng = activeEngine()
-  const t = eng?.t ?? 0
+  const tR = (eng?.t ?? 0) + (st.running ? st.frac : 0)     // 렌더 보간 시각
 
   // ── 화면 맞춤
   const fit = () => {
     const el = svgRef.current; if (!el) return
     const W = el.clientWidth, H = el.clientHeight
-    const corners = [[0, 0], [layout.widthMeters, 0], [0, layout.heightMeters], [layout.widthMeters, layout.heightMeters]].map(([x, y]) => proj(x, y, 0))
-    const zs = proj(0, 0, 8)
-    const xs = corners.map(c => c[0]), ys = [...corners.map(c => c[1]), zs[1]]
+    const cs = [[0, 0], [layout.widthMeters, 0], [0, layout.heightMeters], [layout.widthMeters, layout.heightMeters]]
+    const corners = [...cs.map(([x, y]) => proj(x, y, 0)), ...cs.map(([x, y]) => proj(x, y, 8))]
+    const xs = corners.map(c => c[0]), ys = corners.map(c => c[1])
     const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys)
     const k = Math.min((W - 40) / (maxX - minX), (H - 40) / (maxY - minY))
     setVp({ k, tx: (W - (maxX - minX) * k) / 2 - minX * k, ty: (H - (maxY - minY) * k) / 2 - minY * k })
   }
-  useEffect(() => { const id = setTimeout(fit, 30); return () => clearTimeout(id) }, [view, layout.widthMeters, layout.heightMeters])
+  useEffect(() => { const id = setTimeout(fit, 30); return () => clearTimeout(id) }, [view, layout.widthMeters, layout.heightMeters])   // eslint-disable-line react-hooks/exhaustive-deps
+  const refit = useRef(false)
+  useEffect(() => { if (refit.current) { refit.current = false; fit() } })
   useEffect(() => { const r = () => fit(); window.addEventListener('resize', r); return () => window.removeEventListener('resize', r) })
 
   const toWorld = (cx: number, cy: number) => {
     const el = svgRef.current!, r = el.getBoundingClientRect()
     const u = (cx - r.left - vp.tx) / vp.k, v = (cy - r.top - vp.ty) / vp.k
     if (view === '2D') return { x: u, y: v }
-    const a = u / C30, b = 2 * v
-    return { x: (a + b) / 2, y: (b - a) / 2 }
+    const yr = v / Math.max(0.05, trig.sp)
+    return { x: u * trig.cy + yr * trig.sy, y: -u * trig.sy + yr * trig.cy }
+  }
+  // 마우스 휠 버튼 드래그: 화면 중심을 축으로 시점 회전 (좌우 = 방위, 상하 = 부각)
+  const startOrbit = (e: React.PointerEvent) => {
+    e.preventDefault(); e.stopPropagation()
+    const el = svgRef.current!, r = el.getBoundingClientRect()
+    const c = toWorld(r.left + r.width / 2, r.top + r.height / 2)
+    const pitch = view === '2D' ? 90 : cam.pitch
+    if (view === '2D') { st.setView('ISO'); st.setCam({ pitch: 90 }) }
+    orbit.current = { x: e.clientX, y: e.clientY, yaw: cam.yaw, pitch, wx: c.x, wy: c.y }
+    ;(e.currentTarget as Element).setPointerCapture?.(e.pointerId)
+  }
+  const moveOrbit = (e: React.PointerEvent) => {
+    const o = orbit.current!, el = svgRef.current!
+    const yaw = ((o.yaw + (e.clientX - o.x) * 0.35) % 360 + 360) % 360, pitch = Math.max(15, Math.min(90, o.pitch - (e.clientY - o.y) * 0.3))
+    const [px, py] = mkCam({ yaw, pitch })(o.wx, o.wy, 0)
+    st.setCam({ yaw, pitch })
+    setVp({ ...vp, tx: el.clientWidth / 2 - px * vp.k, ty: el.clientHeight / 2 - py * vp.k })
   }
 
   const onWheel = (e: React.WheelEvent) => {
@@ -80,6 +106,7 @@ export default function Canvas() {
     ;(e.target as Element).setPointerCapture?.(e.pointerId)
   }
   const onMove = (e: React.PointerEvent) => {
+    if (orbit.current) { moveOrbit(e); return }
     if (drag) {
       const w = toWorld(e.clientX, e.clientY)
       const nx = w.x - drag.offX, ny = w.y - drag.offY
@@ -91,6 +118,7 @@ export default function Canvas() {
     }
   }
   const onUp = () => {
+    orbit.current = null
     if (drag) {
       if (drag.moved) {
         const r = st.moveNode(drag.id, drag.lx, drag.ly, true)
@@ -127,13 +155,14 @@ export default function Canvas() {
       d += `M${p[0]}L${p[1]}L${p[2]}L${p[3]}Z`
     }
     return d
-  }, [nav, view])
+  }, [nav, proj])
 
   const issueNodes = useMemo(() => new Set(issues.flatMap(i => i.nodeIds)), [issues])
+  // 화가 알고리즘: 카메라에서 먼 설비부터
   const sorted = useMemo(() => [...layout.nodes].sort((a, b) => {
     const ra = footprint(a), rb = footprint(b)
-    return (ra.x + ra.w / 2 + ra.y + ra.h / 2) - (rb.x + rb.w / 2 + rb.y + rb.h / 2)
-  }), [layout.nodes])
+    return depth(ra.x + ra.w / 2, ra.y + ra.h / 2) - depth(rb.x + rb.w / 2, rb.y + rb.h / 2)
+  }), [layout.nodes, proj])   // eslint-disable-line react-hooks/exhaustive-deps
 
   const W = layout.widthMeters, H = layout.heightMeters
   const floor = [proj(0, 0), proj(W, 0), proj(W, H), proj(0, H)]
@@ -141,11 +170,16 @@ export default function Canvas() {
     const o = extra?.opacity ?? 1
     if (view === '2D') return <rect x={x0} y={y0} width={x1 - x0} height={y1 - y0} fill={color} fillOpacity={o} stroke={extra?.stroke ?? shade(color.startsWith('#') ? color : '#888888', 0.6)} strokeWidth={(extra?.sw ?? 1) / vp.k * 1.4} className={extra?.cls} />
     const top = poly([proj(x0, y0, z), proj(x1, y0, z), proj(x1, y1, z), proj(x0, y1, z)])
-    const right = poly([proj(x1, y0, 0), proj(x1, y1, 0), proj(x1, y1, z), proj(x1, y0, z)])
-    const front = poly([proj(x0, y1, 0), proj(x1, y1, 0), proj(x1, y1, z), proj(x0, y1, z)])
     const c = color.startsWith('#') ? color : '#888888'
+    // 카메라를 향한 측면만 (회전 후 법선의 화면 아래 방향 성분 > 0)
+    const faces: [number, number, number, number, number, number][] = [[x0, y1, x1, y1, 0, 1], [x1, y0, x1, y1, 1, 0], [x0, y0, x1, y0, 0, -1], [x0, y0, x0, y1, -1, 0]]
+    const sides = z > 0.02 ? faces.map(([ax, ay, bx, by, nx, ny]) => {
+      const vis = nx * trig.sy + ny * trig.cy, lat = nx * trig.cy - ny * trig.sy
+      if (vis <= 0.001) return null
+      return <polygon key={`${nx}${ny}`} points={poly([proj(ax, ay, 0), proj(bx, by, 0), proj(bx, by, z), proj(ax, ay, z)])} fill={shade(c, 0.58 + 0.22 * vis - 0.08 * lat)} />
+    }) : null
     return (<g opacity={o} className={extra?.cls}>
-      <polygon points={right} fill={shade(c, 0.6)} /><polygon points={front} fill={shade(c, 0.78)} />
+      {sides}
       <polygon points={top} fill={color} stroke={extra?.stroke ?? shade(c, 0.5)} strokeWidth={(extra?.sw ?? 1) / vp.k * 1.2} />
     </g>)
   }
@@ -160,36 +194,43 @@ export default function Canvas() {
       const ports = portsOf(n)
       const ins = ports.filter(p => p.direction === 'IN').map(p => portWorld(n, p)), outs = ports.filter(p => p.direction === 'OUT').map(p => portWorld(n, p))
       const a = ins[0] ?? { x: r.x + 0.3, y: r.y + r.h / 2 }, b = outs[0] ?? { x: r.x + r.w - 0.3, y: r.y + r.h / 2 }
-      if (n.type === 'AGV_FLEET' || n.type === 'GTP_AMR') {
-        const cnt = Math.min(n.type === 'GTP_AMR' ? 24 : 14, Math.max(1, Math.round((n.parameters.robotCount ?? n.parameters.robots ?? 8) as number)))
-        const busy = rt.serving.length
-        for (let i = 0; i < cnt; i++) {
-          const ph = t * 0.15 * (1 + (i % 3) * 0.2) + i * 1.7
-          const x = r.x + r.w / 2 + (r.w / 2 - 0.9) * Math.sin(ph), y = r.y + r.h / 2 + (r.h / 2 - 0.9) * Math.sin(ph * 1.3 + i)
-          const [px, py] = proj(x, y, 0.6)
-          const active = i < busy
-          tokens.push(<circle key={`${n.id}r${i}`} cx={px} cy={py} r={0.42} fill={active ? '#059669' : '#94a3b8'} stroke="#fff" strokeWidth={0.1} />)
-        }
-        continue
-      }
-      if (n.type === 'PICK_CREW' && rt.crew) {
-        // 작업자 에이전트: 남은 동선(점선) + 작업자(상태색) + 끌고 가는 카트
-        const c = rt.crew, focus = selected === n.id
-        c.workers.forEach(w => {
-          const pts = w.segs.filter(q => q.path && q.t1 > eng.t).flatMap(q => q.path!)
+      // 이동 에이전트: 작업자·지게차·AMR (교통 관제 결과 위치)
+      const agents: CrewWorker[] = rt.crew?.workers ?? rt.fleet?.agents ?? []
+      if (agents.length) {
+        const home = rt.crew?.home ?? rt.fleet!.home, focus = selected === n.id
+        agents.forEach(w => {
+          if (!focus && !rt.crew) return
+          const pts = w.segs.filter(q => q.path && q.t1 > tR && !q.ret).flatMap(q => q.path!)
           if (pts.length > 1) tokens.push(<polyline key={`${n.id}p${w.idx}`} points={pts.map(p => proj(p.x, p.y, 0.05).join(',')).join(' ')} fill="none" stroke="#ff6d0f" strokeOpacity={focus ? 0.6 : 0.22} strokeWidth={focus ? 0.16 : 0.1} strokeDasharray="0.5 0.35" strokeLinejoin="round" />)
         })
-        c.workers.forEach(w => {
-          const p = crewPose(w, eng.t, c.home)
-          if (p.cart) {
-            const cx = p.x - p.hx * 0.95, cy = p.y - p.hy * 0.95, ax = p.hx * 0.5, ay = p.hy * 0.5, bx = -p.hy * 0.32, by = p.hx * 0.32
-            const q = [[cx + ax + bx, cy + ay + by], [cx + ax - bx, cy + ay - by], [cx - ax - bx, cy - ay - by], [cx - ax + bx, cy - ay + by]].map(([x, y]) => proj(x, y, 0.5).join(',')).join(' ')
-            tokens.push(<polygon key={`${n.id}c${w.idx}`} points={q} fill="#cbd5e1" stroke="#283044" strokeWidth={0.06} />)
-            if (w.tasks.length) { const [tx, ty] = proj(cx, cy, 0.9); tokens.push(<text key={`${n.id}ct${w.idx}`} x={tx} y={ty + 0.25} textAnchor="middle" fontSize={0.6} fontWeight={700} fill="#0c111d" style={{ pointerEvents: 'none' }}>{w.tasks.length}</text>) }
+        const quad = (x: number, y: number, hx: number, hy: number, L: number, Wd: number, z: number) =>
+          [[x + hx * L - hy * Wd, y + hy * L + hx * Wd], [x + hx * L + hy * Wd, y + hy * L - hx * Wd], [x - hx * L + hy * Wd, y - hy * L - hx * Wd], [x - hx * L - hy * Wd, y - hy * L + hx * Wd]].map(([a, b]) => proj(a, b, z).join(',')).join(' ')
+        agents.forEach(w => {
+          const p = crewPose(w, tR, home), kind = w.kind ?? 'PERSON'
+          const tip = `${KIND_KO[kind]} ${w.idx + 1} · ${(kind === 'PERSON' ? STATE_KO : VEH_STATE_KO)[p.state]}${w.holdTot ? ` · 교통 대기 ${Math.round(w.holdTot)}초` : ''}`
+          if (kind === 'PERSON') {
+            if (p.cart) {
+              const cx = p.x - p.hx * 0.95, cy = p.y - p.hy * 0.95
+              tokens.push(<polygon key={`${n.id}c${w.idx}`} points={quad(cx, cy, p.hx, p.hy, 0.5, 0.32, 0.5)} fill="#cbd5e1" stroke="#283044" strokeWidth={0.06} />)
+              if (w.tasks.length) { const [tx, ty] = proj(cx, cy, 0.9); tokens.push(<text key={`${n.id}ct${w.idx}`} x={tx} y={ty + 0.25} textAnchor="middle" fontSize={0.6} fontWeight={700} fill="#0c111d" style={{ pointerEvents: 'none' }}>{w.tasks.length}</text>) }
+            }
+            const [fx, fy] = proj(p.x, p.y, 0), [bx2, by2] = proj(p.x, p.y, 1.0)
+            if (view === 'ISO') tokens.push(<line key={`${n.id}l${w.idx}`} x1={fx} y1={fy} x2={bx2} y2={by2} stroke="#283044" strokeWidth={0.16} />)
+            tokens.push(<circle key={`${n.id}w${w.idx}`} cx={bx2} cy={by2} r={0.38} fill={STATE_COLOR[p.state]} stroke="#fff" strokeWidth={0.1}><title>{tip}</title></circle>)
+          } else if (kind === 'FORK') {
+            const loaded = w.tasks.length > 0 && p.state !== 'WALK'
+            tokens.push(<g key={`${n.id}f${w.idx}`}>
+              <polygon points={quad(p.x - p.hx * 0.3, p.y - p.hy * 0.3, p.hx, p.hy, 0.75, 0.55, 0.7)} fill={p.state === 'IDLE' ? '#a3a9b8' : '#e8b13a'} stroke={p.state === 'HOLD' ? '#e5484d' : '#283044'} strokeWidth={p.state === 'HOLD' ? 0.16 : 0.07}><title>{tip}</title></polygon>
+              <polygon points={quad(p.x + p.hx * 0.75, p.y + p.hy * 0.75, p.hx, p.hy, 0.45, 0.4, loaded ? 1.0 : 0.2)} fill={loaded ? '#a16207' : 'none'} stroke="#283044" strokeWidth={0.06} />
+            </g>)
+          } else {
+            const pod = n.type === 'GTP_AMR' && w.tasks.length > 0 && (p.state === 'CART' || p.state === 'DROP' || p.state === 'HOLD' && p.cart)
+            tokens.push(<g key={`${n.id}a${w.idx}`}>
+              <polygon points={quad(p.x, p.y, p.hx, p.hy, 0.42, 0.42, 0.3)} fill={p.state === 'IDLE' ? '#7a8296' : p.state === 'HOLD' ? '#e8b13a' : '#4cc38a'} stroke="#0c111d" strokeWidth={0.06}><title>{tip}</title></polygon>
+              {pod && <polygon points={quad(p.x, p.y, p.hx, p.hy, 0.55, 0.55, 1.4)} fill="#0d9488" fillOpacity={0.85} stroke="#083b36" strokeWidth={0.06} />}
+              {n.type === 'AGV_FLEET' && w.tasks.length > 0 && p.state === 'CART' && <polygon points={quad(p.x, p.y, p.hx, p.hy, 0.3, 0.25, 0.6)} fill="#1e8fff" />}
+            </g>)
           }
-          const [fx, fy] = proj(p.x, p.y, 0), [bx2, by2] = proj(p.x, p.y, 1.0)
-          if (view === 'ISO') tokens.push(<line key={`${n.id}l${w.idx}`} x1={fx} y1={fy} x2={bx2} y2={by2} stroke="#283044" strokeWidth={0.16} />)
-          tokens.push(<circle key={`${n.id}w${w.idx}`} cx={bx2} cy={by2} r={0.38} fill={STATE_COLOR[p.state]} stroke="#fff" strokeWidth={0.1}><title>{`작업자 ${w.idx + 1} · ${STATE_KO[p.state]}`}</title></circle>)
         })
       }
       const wkParam = (n.parameters.workers ?? n.parameters.zones ?? n.parameters.assignedWorkers) as number | undefined
@@ -224,12 +265,25 @@ export default function Canvas() {
         tokens.push(<circle key={`${n.id}q${i}`} cx={px} cy={py} r={0.22} fill={rt.queue[i].urgent ? '#ef4444' : '#64748b'} opacity={0.8} />)
       }
       if (spec.category !== 'AUX') {
-        const [bx, by] = proj(r.x + r.w / 2, r.y, spec.z + 1.6)
+        const [bx, by] = proj(r.x + r.w / 2, r.y + (view === 'ISO' ? r.h / 2 : 0), spec.z + 1.6)
         const lvl = rt.h.level
+        const wide = n.type === 'DAS_WALL' || n.type === 'PICK_CREW'
+        const bw = wide ? 7.2 : 5.6
+        // 웨이브 게이지: 진행 중인 웨이브(미처리가 남은 가장 이른 웨이브)의 할당 대비 처리
+        let wv = -2, wa = 0, wd = 0
+        for (const [k2, [a2, d2]] of rt.byWave) if (a2 > d2 && (wv === -2 || k2 < wv)) { wv = k2; wa = a2; wd = d2 }
+        if (wv === -2) for (const [k2, [a2, d2]] of rt.byWave) if (k2 >= wv) { wv = k2; wa = a2; wd = d2 }
+        const f = wa ? wd / wa : 0
+        const label = lvl === 'FAULT' ? '정지' : rt.sleeping ? '절전' : n.type === 'DAS_WALL' ? `셀 ${rt.slotsUsed}/${n.parameters.slots}${rt.held.length ? ` · 대기${rt.held.length}` : ''}` : n.type === 'PICK_CREW' && rt.crew ? `작업 ${rt.crew.workers.filter(w => w.segs.length).length}/${rt.crew.workers.length} · Q${ql}` : `Q${ql} · ${(rt.emaUtil * 100).toFixed(0)}%`
         badges.push(
           <g key={`bd${n.id}`} transform={`translate(${bx},${by})`} style={{ pointerEvents: 'none' }}>
-            <rect x={n.type === 'DAS_WALL' || n.type === 'PICK_CREW' ? -3.6 : -2.6} y={-1.15} width={n.type === 'DAS_WALL' || n.type === 'PICK_CREW' ? 7.2 : 5.2} height={1.5} rx={0.35} fill={lvl === 'FAULT' ? '#dc2626' : lvl === 'CRITICAL' ? '#ea580c' : lvl === 'WARNING' ? '#d97706' : '#0f172a'} opacity={0.88} />
-            <text textAnchor="middle" y={-0.1} fontSize={0.95} fill="#fff" fontWeight={600}>{lvl === 'FAULT' ? '정지' : rt.sleeping ? '절전' : n.type === 'DAS_WALL' ? `셀 ${rt.slotsUsed}/${n.parameters.slots}${rt.held.length ? ` · 대기${rt.held.length}` : ''}` : n.type === 'PICK_CREW' && rt.crew ? `작업 ${rt.crew.workers.filter(w => w.segs.length).length}/${rt.crew.workers.length} · Q${ql}` : `Q${ql} · ${(rt.emaUtil * 100).toFixed(0)}%`}</text>
+            <rect x={-bw / 2} y={-1.95} width={bw} height={2.35} rx={0.35} fill={lvl === 'FAULT' ? '#dc2626' : lvl === 'CRITICAL' ? '#ea580c' : lvl === 'WARNING' ? '#d97706' : '#0c111d'} opacity={0.9} />
+            <text textAnchor="middle" y={-0.95} fontSize={0.9} fill="#fff" fontWeight={600}>{label}</text>
+            {rt.arrived > 0 && <>
+              <rect x={-bw / 2 + 0.3} y={-0.55} width={bw - 0.6} height={0.62} rx={0.15} fill="#283044" />
+              <rect x={-bw / 2 + 0.3} y={-0.55} width={(bw - 0.6) * f} height={0.62} rx={0.15} fill={f >= 1 ? '#4cc38a' : '#1e8fff'} />
+              <text textAnchor="middle" y={-0.08} fontSize={0.5} fill="#fff" fontFamily="ui-monospace, monospace">{`${wv < 0 ? '긴급' : `W${wv + 1}`} ${wd}/${wa}`}</text>
+            </>}
           </g>)
       }
     }
@@ -249,14 +303,14 @@ export default function Canvas() {
 
   return (
     <div className="relative w-full h-full">
-    <svg ref={svgRef} className="w-full h-full select-none" style={{ cursor, background: '#0a0e18', touchAction: 'none' }}
-      onWheel={onWheel} onPointerDown={onBgDown} onPointerMove={onMove} onPointerUp={onUp}
+    <svg ref={svgRef} className="w-full h-full select-none" style={{ cursor: orbit.current ? 'move' : cursor, background: '#0a0e18', touchAction: 'none' }}
+      onWheel={onWheel} onMouseDown={e => { if (e.button === 1) e.preventDefault() }} onPointerDownCapture={e => { if (e.button === 1) startOrbit(e) }} onPointerDown={onBgDown} onPointerMove={onMove} onPointerUp={onUp}
       onDragOver={e => e.preventDefault()} onDrop={onDrop}>
       <g transform={`translate(${vp.tx},${vp.ty}) scale(${vp.k})`}>
         <polygon points={poly(floor as [number, number][])} fill="#f3f5f8" stroke="#7a8296" strokeWidth={0.12} />
         {bg && (
           <image href={bg.dataUrl} x={0} y={0} width={bg.widthPx * bg.metersPerPixel} height={bg.heightPx * bg.metersPerPixel} opacity={bg.opacity}
-            transform={view === 'ISO' ? `matrix(${C30},0.5,${-C30},0.5,0,0)` : undefined} preserveAspectRatio="none" />
+            transform={view === 'ISO' ? `matrix(${trig.cy},${trig.sy * trig.sp},${-trig.sy},${trig.cy * trig.sp},0,0)` : undefined} preserveAspectRatio="none" />
         )}
         {/* 5m 그리드 */}
         <g stroke="#dde1ea" strokeWidth={0.04} opacity={0.8}>
@@ -264,6 +318,13 @@ export default function Canvas() {
           {Array.from({ length: Math.floor(H / 5) + 1 }, (_, i) => { const [a, b] = proj(0, i * 5), [c, d] = proj(W, i * 5); return <line key={`gy${i}`} x1={a} y1={b} x2={c} y2={d} /> })}
         </g>
         {nav && <path d={navPath} fill="#10b981" opacity={0.16} />}
+        {/* 통로 구역 혼잡: 차량 점유 = 황색, 작업자 정원 도달 = 적색 */}
+        {eng && mode !== 'DESIGN' && eng.aisles.map(a => {
+          const cap = eng.trafficRules().aisleCapPerson
+          const col = a.occP >= cap ? '#e5484d' : a.occV > 0 ? '#e8b13a' : a.occP > 0 ? '#1e8fff' : null
+          const pts = [proj(a.x, a.y), proj(a.x + a.w, a.y), proj(a.x + a.w, a.y + a.h), proj(a.x, a.y + a.h)]
+          return <polygon key={`ai${a.id}`} points={poly(pts as [number, number][])} fill={col ?? 'none'} fillOpacity={0.16} stroke={col ?? '#a3a9b8'} strokeOpacity={col ? 0.6 : 0.35} strokeWidth={0.06} strokeDasharray="0.6 0.4" style={{ pointerEvents: 'none' }}><title>{`통로 ${a.id + 1} · 작업자 ${a.occP} · 차량 ${a.occV}`}</title></polygon>
+        })}
         {layout.walls.map((w, i) => { const [a, b] = proj(w.x1, w.y1), [c, d] = proj(w.x2, w.y2); return <line key={`w${i}`} x1={a} y1={b} x2={c} y2={d} stroke="#2b2b2e" strokeWidth={0.28} strokeLinecap="round" /> })}
         {layout.obstacles.map(o => <g key={o.id}>{prism(o.x, o.y, o.x + o.w, o.y + o.h, 4, '#4a4a4f', { stroke: '#232325' })}</g>)}
 
@@ -285,7 +346,7 @@ export default function Canvas() {
           const [lx, ly] = proj(r.x + r.w / 2, r.y + r.h / 2, s.z)
           return (
             <g key={n.id} onPointerDown={e => onNodeDown(e, n)} style={{ cursor: mode === 'DESIGN' ? 'grab' : 'pointer' }}>
-              {prism(r.x, r.y, r.x + r.w, r.y + r.h, s.z, ghostBad || bad ? '#ef4444' : s.color, { stroke: sel ? '#0f172a' : undefined, sw: sel ? 3 : 1, opacity: ghostBad ? 0.75 : 1 })}
+              {prism(r.x, r.y, r.x + r.w, r.y + r.h, eng && (n.type === 'GTP_AMR' || n.type === 'AGV_FLEET') ? 0.08 : s.z, ghostBad || bad ? '#ef4444' : s.color, { stroke: sel ? '#0f172a' : undefined, sw: sel ? 3 : 1, opacity: ghostBad ? 0.75 : 1 })}
               {showHeat && eng && prism(r.x, r.y, r.x + r.w, r.y + r.h, s.z + 0.05, heatColor(pr), { opacity: 0.72, stroke: 'none' })}
               {showWarn && eng && lvl && lvl !== 'OK' && (
                 <g style={{ pointerEvents: 'none' }}>
@@ -317,10 +378,11 @@ export default function Canvas() {
         {calib.pts.length === 2 && (() => { const [a, b] = proj(calib.pts[0].x, calib.pts[0].y), [c, d] = proj(calib.pts[1].x, calib.pts[1].y); return <line x1={a} y1={b} x2={c} y2={d} stroke="#1570d6" strokeWidth={0.18} strokeDasharray="0.6 0.4" /> })()}
       </g>
       <g className="pointer-events-none">
-        <text x={16} y={24} fontSize={12} fill="#7a8296" fontWeight={500}>{view === 'ISO' ? '2.5D 아이소메트릭' : '2D 평면'} · {W}m × {H}m · 축척 1m = {(vp.k).toFixed(0)}px</text>
+        <text x={16} y={24} fontSize={12} fill="#7a8296" fontWeight={500}>{view === 'ISO' ? `2.5D · 방위 ${cam.yaw.toFixed(0)}° · 부각 ${cam.pitch.toFixed(0)}°` : '2D 평면'} · {W}m × {H}m · 축척 1m = {(vp.k).toFixed(0)}px</text>
       </g>
     </svg>
       <div className="absolute right-4 top-4 flex gap-1">
+        {view === 'ISO' && <button onClick={() => { refit.current = true; st.setCam({ yaw: 0, pitch: 48 }) }} title="정면 시점으로 (휠 버튼 드래그로 회전)" className="h-8 rounded-lg border border-white/[0.08] bg-slate-800 px-3 text-xs text-slate-100 transition-colors duration-150 hover:bg-slate-700">정면</button>}
         <button onClick={fit} className="h-8 rounded-lg border border-white/[0.08] bg-slate-800 px-3 text-xs text-slate-100 transition-colors duration-150 hover:bg-slate-700">화면 맞춤</button>
       </div>
     </div>

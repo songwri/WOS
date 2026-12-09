@@ -1,5 +1,5 @@
 import type * as React from 'react'
-import { Activity, Box, Cable, ChevronDown, Download, FileUp, Layers, LayoutGrid, ListOrdered, Map as MapIcon, Pause, Play, RotateCcw, Square, Thermometer, Timer } from 'lucide-react'
+import { Activity, Box, Cable, ChevronDown, Download, FastForward, FileUp, Layers, LayoutGrid, ListOrdered, Map as MapIcon, Pause, Play, RotateCcw, Square, Thermometer, Timer } from 'lucide-react'
 import { useRef } from 'react'
 import { CATALOG } from '../catalog'
 import { makeFromModel } from '../geometry'
@@ -11,6 +11,9 @@ import { LogoMark } from './Logo'
 import { Btn, IconBtn } from './ui'
 
 /** 작업 흐름 순서: 모델링 → 오더 → 시뮬레이션 → 관제 */
+/** 배속: 1× 실시간 ~ 900× (1초에 15분) */
+export const SPEEDS = [1, 10, 60, 300, 900]
+
 export const MODES: { id: Mode; label: string; icon: React.ReactElement }[] = [
   { id: 'DESIGN', label: '모델링', icon: <LayoutGrid size={18} strokeWidth={1.5} /> },
   { id: 'CONFIG', label: '오더', icon: <ListOrdered size={18} strokeWidth={1.5} /> },
@@ -110,9 +113,10 @@ export default function Toolbar() {
           <Group label="이벤트 컨트롤러">
             <IconBtn title="초기화" onClick={() => { s.initEngine(s.mode === 'LIVE' ? 'live' : 'sim'); s.play(false) }}><RotateCcw size={16} strokeWidth={1.5} /></IconBtn>
             <Btn tone="run" className="w-[84px]" onClick={() => s.play()}>{s.running ? <><Pause size={14} strokeWidth={1.75} />정지</> : <><Play size={14} strokeWidth={1.75} />실행</>}</Btn>
-            <div className="flex h-8 items-center rounded-lg bg-slate-800 p-0.5">
-              {[1, 2, 5, 10, 20].map(v => <button key={v} onClick={() => s.setSpeed(v)} className={`h-7 rounded-md px-2 font-mono text-[11px] transition-colors duration-150 ${s.speed === v ? 'bg-slate-600 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>{v}×</button>)}
+            <div className="flex h-8 items-center rounded-lg bg-slate-800 p-0.5" title="배속 (실시간 1초당 시뮬레이션 시간)">
+              {SPEEDS.map(v => <button key={v} onClick={() => s.setSpeed(v)} className={`h-7 rounded-md px-2 font-mono text-[11px] transition-colors duration-150 ${s.speed === v ? 'bg-slate-600 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>{v}×</button>)}
             </div>
+            <IconBtn title="10분 건너뛰기" onClick={() => eng && s.seek(eng.t + 600)}><FastForward size={16} strokeWidth={1.5} /></IconBtn>
             <div className="ml-1 flex h-8 w-[92px] items-center justify-end whitespace-nowrap rounded-lg bg-slate-950 px-2 font-mono text-sm text-signal" title="시뮬레이션 시계">{eng ? fmtClock(eng.t) : '--:--:--'}</div>
           </Group>
         </>

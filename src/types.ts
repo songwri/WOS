@@ -43,6 +43,8 @@ export interface GlobalParams {
   autoZoneRatioPct: number; manualZoneRatioPct: number
   subWaveSize: number; nextWaveReleasePct: number
   urgentBufferPct: number; urgentPreemptMode: PreemptMode
+  // 교통 규칙 (작업자·지게차·AMR 공용 통로)
+  aisleCapPerson?: number; aisleCapVehicle?: number; noMixAisle?: boolean; deadlockSec?: number; replanSec?: number
 }
 
 export type OrderStatus = 'WAITING' | 'IN_PROGRESS' | 'DONE' | 'EXCEPTION'

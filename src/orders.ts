@@ -8,9 +8,11 @@ export const mulberry32 = (seed: number) => () => {
 }
 
 export const BASE_DATE = new Date('2026-12-03T09:00:00+09:00').getTime()
+/** 근무 시작 시각: 시뮬레이션 0초 = 09:00:00 (브라우저 시간대와 무관) */
+export const SHIFT_START_SEC = 9 * 3600
 export const fmtClock = (sec: number) => {
-  const d = new Date(BASE_DATE + sec * 1000)
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
+  const v = Math.floor(SHIFT_START_SEC + sec) % 86400
+  return `${String(Math.floor(v / 3600)).padStart(2, '0')}:${String(Math.floor(v / 60) % 60).padStart(2, '0')}:${String(v % 60).padStart(2, '0')}`
 }
 export const fmtDur = (sec: number) => {
   if (!isFinite(sec)) return '--'

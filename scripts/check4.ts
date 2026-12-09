@@ -17,3 +17,5 @@ const e2 = new Engine(L, s.orders, s.global, 7)
 for (let i = 0; i < 900; i++) e2.step(1)
 const rt = [...e2.rt.values()].find(x => x.crew)!
 import('../src/crew').then(({ crewPose }) => { for (const w of rt.crew!.workers) { const p = crewPose(w, e2.t, rt.crew!.home); console.log('w' + w.idx, p.state, p.x.toFixed(1), p.y.toFixed(1), 'segs', w.segs.length) } })
+console.log('traffic', JSON.stringify(r.traffic))
+for (const x of r.rows.filter(x => x.traffic)) console.log('  ', x.name, x.type, JSON.stringify(x.traffic), 'done', x.done, 'arr', x.arrived, 'proc', x.avgProcSec.toFixed(1))

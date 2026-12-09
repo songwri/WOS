@@ -264,6 +264,7 @@ export const EQUIP_ORDER: EquipType[] = ['PALLET_RACK', 'ASRS_SHUTTLE', 'GTP_AMR
 export const DEFAULT_GLOBAL: GlobalParams = {
   autoZoneRatioPct: 75, manualZoneRatioPct: 25, subWaveSize: 500, nextWaveReleasePct: 80,
   urgentBufferPct: 10, urgentPreemptMode: 'IMMEDIATE_INTERRUPT',
+  aisleCapPerson: 4, aisleCapVehicle: 1, noMixAisle: true, deadlockSec: 15, replanSec: 4,
 }
 
 export const HEALTH_BASE: Record<EquipType, { vib: number; cur: number; temp: number }> = {

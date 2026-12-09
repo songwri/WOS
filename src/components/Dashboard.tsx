@@ -17,17 +17,41 @@ export default function Dashboard() {
   const cats: [string, number][] = [['자동보관', k.utilByCat.auto], ['수작업', k.utilByCat.manual], ['이송', k.utilByCat.transport], ['피킹', k.utilByCat.pick], ['분류', k.utilByCat.sorter], ['포장', k.utilByCat.pack]]
   const top = Math.max(...cats.map(c => c[1]))
   const axis = { stroke: '#7a8296', fontSize: 11, tickLine: false, axisLine: false, fontFamily: 'ui-monospace, monospace' }
+  const tr = e.traffic
+  const inProg = Math.max(0, k.total - k.done - k.waiting)
+  const parts: [string, number, string][] = [['완료', k.done - k.exceptions, '#4cc38a'], ['예외', k.exceptions, '#e5484d'], ['진행', inProg, '#1e8fff'], ['미투입', k.waiting, '#283044']]
+  const etaAt = k.finishedAt ?? (isFinite(k.etaSec) ? e.t + k.etaSec : null)
+  const onTime = etaAt !== null && etaAt <= k.lastCutoff
+  const span = Math.max(k.lastCutoff, etaAt ?? 0, e.t) * 1.08 || 3600
+  const pct = (x: number) => `${Math.min(100, (x / span) * 100)}%`
+  const ppl = k.workers || 1
   return (
     <div className="shrink-0 border-t border-white/[0.06] bg-slate-900 text-slate-100">
+      <div className="flex items-center gap-3 px-4 pt-3">
+        <div className="w-16 text-xs font-semibold text-slate-300">일일 오더</div>
+        <div className="relative h-6 flex-1 cursor-pointer rounded-md bg-slate-800" title="클릭한 시각까지 건너뛰기"
+          onClick={ev => { const r = ev.currentTarget.getBoundingClientRect(); s.seek(((ev.clientX - r.left) / r.width) * span) }}>
+          <div className="absolute inset-y-0 left-0 rounded-l-md bg-signal/20" style={{ width: pct(e.t) }} />
+          <div className="absolute inset-y-0 w-0.5 bg-signal" style={{ left: pct(e.t) }} />
+          <div className="absolute inset-y-0 w-px bg-bad" style={{ left: pct(k.lastCutoff) }} title={`최종 마감 ${fmtClock(k.lastCutoff).slice(0, 5)}`} />
+          {etaAt !== null && <div className={`absolute inset-y-1 w-1 rounded ${onTime ? 'bg-good' : 'bg-warn'}`} style={{ left: pct(etaAt) }} title={`예상 완료 ${fmtClock(etaAt).slice(0, 5)}`} />}
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-between px-2 font-mono text-[11px] text-slate-400">
+            <span>09:00</span><span className="text-slate-200">{fmtClock(e.t)}</span><span>{fmtClock(span).slice(0, 5)}</span>
+          </div>
+        </div>
+        <div className="flex h-6 w-[260px] overflow-hidden rounded-md" title="오더 상태 분포">
+          {parts.map(([n, v, c]) => v > 0 && <div key={n} className="flex items-center justify-center font-mono text-[10px] text-slate-950" style={{ width: `${(v / Math.max(1, k.total)) * 100}%`, background: c }} title={`${n} ${v}`}>{v / k.total > 0.12 ? `${n} ${v}` : ''}</div>)}
+        </div>
+      </div>
       <div className="flex items-center gap-3 px-4 py-3">
-        <div className="mr-1 text-xs font-semibold text-slate-300">관제 지표</div>
-        <Stat label="주문 진행률" value={`${k.progress.toFixed(1)}%`} sub={`${k.done.toLocaleString()} / ${k.total.toLocaleString()}건`} />
-        <Stat label="실시간 UPH" value={k.uph.toFixed(0)} sub="최근 10분 기준" />
-        <Stat label="재공 (WIP)" value={String(k.wip)} sub={`웨이브 ${k.waveReleased} / ${k.waveTotal}`} />
-        <Stat label="예상 완료" value={isFinite(k.etaSec) ? fmtClock(e.t + k.etaSec).slice(0, 5) : '--:--'} sub={k.finishedAt ? '완료' : `남은 ${fmtDur(k.etaSec)}`} />
+        <Stat label="진행률" value={`${k.progress.toFixed(1)}%`} sub={`${k.done.toLocaleString()} / ${k.total.toLocaleString()}건`} />
+        <Stat label="UPH" value={k.uph.toFixed(0)} sub={`인당 ${(k.uph / ppl).toFixed(0)} · ${ppl}명`} />
+        <Stat label="웨이브" value={`${k.waveReleased} / ${k.waveTotal}`} sub={`WIP ${k.wip} · 대기열 ${k.queued}`} />
+        <Stat label="다음 마감" value={k.nextCutoff !== null ? fmtClock(k.nextCutoff).slice(0, 5) : '--:--'} sub={k.nextCutoff !== null ? `남은 ${fmtDur(Math.max(0, k.nextCutoff - e.t))}` : '없음'} tone={k.nextCutoff !== null && k.nextCutoff - e.t < 900 ? 'warn' : 'ok'} />
+        <Stat label="예상 완료" value={etaAt !== null ? fmtClock(etaAt).slice(0, 5) : '--:--'} sub={k.finishedAt ? '완료' : etaAt === null ? '산출 중' : onTime ? '마감 내 완료' : `마감 ${fmtDur(etaAt - k.lastCutoff)} 초과`} tone={etaAt === null ? undefined : onTime ? 'ok' : 'bad'} />
         <Stat label="마감 초과" value={`${k.late}`} tone={k.late ? 'bad' : 'ok'} sub={`리젝트 ${k.exceptions}건`} />
-        <Stat label="긴급 오더" value={`${k.urgentDone} / ${k.urgentTotal}`} sub={k.urgentDone ? `평균 리드타임 ${fmtDur(k.urgentAvgLeadSec)}` : '대기 없음'} />
-        <Stat label="활성 알람" value={String(act.length)} tone={act.some(a => a.level === 'CRITICAL') ? 'bad' : act.length ? 'warn' : 'ok'} />
+        <Stat label="교통 혼잡" value={tr.movingNow ? `${((tr.blockedNow / Math.max(1, tr.agentsNow)) * 100).toFixed(0)}%` : '0%'} sub={`정체 ${tr.blockedNow} / 운행 ${tr.agentsNow} · 교착 ${tr.deadlocks}`} tone={tr.blockedNow / Math.max(1, tr.agentsNow) > 0.25 ? 'warn' : 'ok'} />
+        <Stat label="알람" value={String(act.length)} tone={act.some(a => a.level === 'CRITICAL') ? 'bad' : act.length ? 'warn' : 'ok'} sub={`긴급 ${k.urgentDone}/${k.urgentTotal}`} />
         <div className="flex-1" />
         <button onClick={() => setOpen(!open)} aria-label={open ? '차트 접기' : '차트 펼치기'} className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors duration-150 hover:bg-slate-700">{open ? <ChevronDown size={16} strokeWidth={1.5} /> : <ChevronUp size={16} strokeWidth={1.5} />}</button>
       </div>

@@ -9,10 +9,17 @@ import { portsOf } from './models/registry'
 import type { EquipNode, WarehouseLayout } from './types'
 
 export type SegKind = 'WALK' | 'CART' | 'PICK' | 'DROP'
-export type CrewState = SegKind | 'WAIT' | 'IDLE'
+export type CrewState = SegKind | 'WAIT' | 'HOLD' | 'IDLE'
+/** 이동 주체: 작업자 / 지게차·무인지게차 / AMR */
+export type AgentKind = 'PERSON' | 'FORK' | 'AMR'
 export interface Pt { x: number; y: number }
-export interface Seg { kind: SegKind; t0: number; t1: number; path?: Pt[]; cum?: number[]; at?: Pt }
-export interface CrewWorker<T = unknown> { idx: number; segs: Seg[]; tasks: T[]; dest: string | null; waiting: boolean; lastPose: Pt }
+export interface Seg { kind: SegKind; t0: number; t1: number; path?: Pt[]; cum?: number[]; at?: Pt; ret?: boolean; nav?: boolean; replanned?: boolean }
+export interface CrewWorker<T = unknown> {
+  idx: number; segs: Seg[]; tasks: T[]; dest: string | null; waiting: boolean; lastPose: Pt
+  kind?: AgentKind; park?: Pt
+  hold?: number                 // 연속 교통 대기(초)
+  holdTot?: number              // 누적 교통 대기(초)
+}
 export interface CrewStats {
   trips: number; orders: number; picks: number
   walkM: number; cartM: number
@@ -20,7 +27,7 @@ export interface CrewStats {
 }
 export interface CrewRT<T = unknown> { workers: CrewWorker<T>[]; stats: CrewStats; carried: number; home: Pt }
 
-export const newCrewStats = (): CrewStats => ({ trips: 0, orders: 0, picks: 0, walkM: 0, cartM: 0, sec: { WALK: 0, CART: 0, PICK: 0, DROP: 0, WAIT: 0, IDLE: 0 } })
+export const newCrewStats = (): CrewStats => ({ trips: 0, orders: 0, picks: 0, walkM: 0, cartM: 0, sec: { WALK: 0, CART: 0, PICK: 0, DROP: 0, WAIT: 0, HOLD: 0, IDLE: 0 } })
 
 // ───────── 경로 탐색 (8방향 A*, 코너 컷 금지, 가시선 평활화)
 export class FloorNav {
@@ -73,6 +80,20 @@ export class FloorNav {
     if (this.cache.size > 4000) this.cache.clear()
     this.cache.set(key, pts)
     return [a, ...pts, b]
+  }
+
+  /** 정지 장애물(다른 에이전트) 주변을 피해 재탐색. 실패 시 null */
+  pathAvoid(a: Pt, b: Pt, obst: Pt[], r = 1.1): Pt[] | null {
+    const g = this.grid, c = g.cell, saved: [number, number][] = []
+    for (const o of obst) {
+      const x0 = Math.floor((o.x - r) / c), x1 = Math.floor((o.x + r) / c), y0 = Math.floor((o.y - r) / c), y1 = Math.floor((o.y + r) / c)
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (this.free(x, y) && Math.hypot((x + 0.5) * c - o.x, (y + 0.5) * c - o.y) <= r) { const i = this.idx(x, y); saved.push([i, 1]); g.free[i] = 0 }
+    }
+    const s = this.snap(a), e = this.snap(b)
+    let out: Pt[] | null = null
+    if (s && e) { const cells = this.astar(s, e); if (cells) out = [a, ...this.smooth(cells).map(q => this.center(q)), b] }
+    for (const [i, v] of saved) g.free[i] = v
+    return out
   }
 
   private astar(s: [number, number], g: [number, number]): [number, number][] | null {
@@ -148,12 +169,19 @@ export const dropPoint = (dest: EquipNode): Pt => {
   const r = footprint(dest); return { x: r.x + r.w / 2, y: r.y + r.h / 2 }
 }
 
-/** 현재 시각의 작업자 위치·상태·진행 방향 */
-export const crewPose = (w: CrewWorker, t: number, home: Pt): { x: number; y: number; state: CrewState; hx: number; hy: number; cart: boolean } => {
+export interface Pose { x: number; y: number; state: CrewState; hx: number; hy: number; cart: boolean; moving: boolean }
+/** 우측 통행 오프셋(m): 마주 오는 상대와 같은 중심선을 쓰지 않도록 */
+export const KEEP_RIGHT: Record<AgentKind, number> = { PERSON: 0.6, FORK: 0.9, AMR: 0.55 }
+
+/** 현재 시각의 에이전트 위치·상태·진행 방향 (이동 중이면 우측 통행 오프셋 적용) */
+export const crewPose = (w: CrewWorker, t: number, home: Pt): Pose => {
   const s = w.segs.find(q => q.t0 <= t && t < q.t1)
-  if (!s) return { x: home.x + ((w.idx % 6) - 2.5) * 0.7, y: home.y + Math.floor(w.idx / 6) * 0.7, state: 'IDLE', hx: 1, hy: 0, cart: false }
-  if (s.kind === 'DROP' && w.waiting) return { ...s.at!, state: 'WAIT', hx: 1, hy: 0, cart: true }
-  if (s.at) return { ...s.at, state: s.kind, hx: 1, hy: 0, cart: s.kind !== 'WALK' }
+  if (!s) {
+    const p = w.park ?? { x: home.x + ((w.idx % 6) - 2.5) * 0.7, y: home.y + Math.floor(w.idx / 6) * 0.7 }
+    return { ...p, state: 'IDLE', hx: 1, hy: 0, cart: false, moving: false }
+  }
+  if (s.kind === 'DROP' && w.waiting) return { ...s.at!, state: 'WAIT', hx: 1, hy: 0, cart: true, moving: false }
+  if (s.at) return { ...s.at, state: s.kind, hx: 1, hy: 0, cart: s.kind !== 'WALK', moving: false }
   const p = s.path!, c = s.cum!
   const total = c[c.length - 1] || 1e-6
   const d = total * Math.min(1, Math.max(0, (t - s.t0) / Math.max(1e-6, s.t1 - s.t0)))
@@ -161,8 +189,11 @@ export const crewPose = (w: CrewWorker, t: number, home: Pt): { x: number; y: nu
   while (i < c.length - 1 && c[i] < d) i++
   const seg = c[i] - c[i - 1] || 1e-6, f = (d - c[i - 1]) / seg
   const hx = p[i].x - p[i - 1].x, hy = p[i].y - p[i - 1].y, hl = Math.hypot(hx, hy) || 1
-  return { x: p[i - 1].x + hx * f, y: p[i - 1].y + hy * f, state: s.kind, hx: hx / hl, hy: hy / hl, cart: s.kind === 'CART' }
+  const ux = hx / hl, uy = hy / hl
+  const off = KEEP_RIGHT[w.kind ?? 'PERSON'] * Math.min(1, d / 1.2, (total - d) / 1.2)
+  return { x: p[i - 1].x + hx * f - uy * off, y: p[i - 1].y + hy * f + ux * off, state: w.hold ? 'HOLD' : s.kind, hx: ux, hy: uy, cart: s.kind === 'CART', moving: true }
 }
 
-export const STATE_KO: Record<CrewState, string> = { WALK: '빈손 복귀', CART: '카트 이동', PICK: '피킹 체류', DROP: '인계', WAIT: '인계 대기', IDLE: '대기' }
-export const STATE_COLOR: Record<CrewState, string> = { WALK: '#7a8296', CART: '#ff6d0f', PICK: '#1e8fff', DROP: '#4cc38a', WAIT: '#e5484d', IDLE: '#c3c8d4' }
+export const STATE_KO: Record<CrewState, string> = { WALK: '빈손 복귀', CART: '카트 이동', PICK: '피킹 체류', DROP: '인계', WAIT: '인계 대기', HOLD: '교통 대기', IDLE: '대기' }
+export const VEH_STATE_KO: Record<CrewState, string> = { WALK: '공차 주행', CART: '적재 주행', PICK: '적재·하역', DROP: '인계', WAIT: '인계 대기', HOLD: '교통 대기', IDLE: '대기' }
+export const STATE_COLOR: Record<CrewState, string> = { WALK: '#7a8296', CART: '#ff6d0f', PICK: '#1e8fff', DROP: '#4cc38a', WAIT: '#e5484d', HOLD: '#e8b13a', IDLE: '#c3c8d4' }
