@@ -3,7 +3,7 @@ import { z } from 'zod'
 /** 설비 클래스 = 엔진 거동 원형(코드). 모델 JSON은 반드시 이 중 하나를 지정 */
 export const EQUIP_CLASSES = [
   'ASRS_SHUTTLE', 'MANUAL_ZONE', 'AGV_FLEET', 'CONVEYOR', 'SORTER', 'GTP_STATION', 'QPS_ZONE', 'PACKING', 'PALLETIZER', 'CHARGER',
-  'PALLET_RACK', 'WORKBENCH', 'DPS_ZONE', 'DAS_WALL', 'GTP_AMR',
+  'PALLET_RACK', 'WORKBENCH', 'DPS_ZONE', 'DAS_WALL', 'GTP_AMR', 'PICK_CREW',
 ] as const
 
 const num = z.number().finite()

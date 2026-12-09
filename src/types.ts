@@ -1,7 +1,7 @@
 export type EquipType =
   | 'ASRS_SHUTTLE' | 'MANUAL_ZONE' | 'AGV_FLEET' | 'CONVEYOR' | 'SORTER'
   | 'GTP_STATION' | 'QPS_ZONE' | 'PACKING' | 'PALLETIZER' | 'CHARGER'
-  | 'PALLET_RACK' | 'WORKBENCH' | 'DPS_ZONE' | 'DAS_WALL' | 'GTP_AMR'
+  | 'PALLET_RACK' | 'WORKBENCH' | 'DPS_ZONE' | 'DAS_WALL' | 'GTP_AMR' | 'PICK_CREW'
 
 export type Category = 'STORAGE' | 'MANUAL' | 'TRANSPORT' | 'SORT' | 'PICK' | 'PACK' | 'AUX'
 export type Rotation = 0 | 90 | 180 | 270

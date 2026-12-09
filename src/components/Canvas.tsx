@@ -1,4 +1,5 @@
 import type * as React from 'react'
+import { crewPose, STATE_COLOR, STATE_KO } from '../crew'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { buildNavGrid, clearancesOf, footprint, portWorld, rotLocal } from '../geometry'
 import { portsOf, resolveSpec } from '../models/registry'
@@ -171,8 +172,28 @@ export default function Canvas() {
         }
         continue
       }
+      if (n.type === 'PICK_CREW' && rt.crew) {
+        // 작업자 에이전트: 남은 동선(점선) + 작업자(상태색) + 끌고 가는 카트
+        const c = rt.crew, focus = selected === n.id
+        c.workers.forEach(w => {
+          const pts = w.segs.filter(q => q.path && q.t1 > eng.t).flatMap(q => q.path!)
+          if (pts.length > 1) tokens.push(<polyline key={`${n.id}p${w.idx}`} points={pts.map(p => proj(p.x, p.y, 0.05).join(',')).join(' ')} fill="none" stroke="#ff6d0f" strokeOpacity={focus ? 0.6 : 0.22} strokeWidth={focus ? 0.16 : 0.1} strokeDasharray="0.5 0.35" strokeLinejoin="round" />)
+        })
+        c.workers.forEach(w => {
+          const p = crewPose(w, eng.t, c.home)
+          if (p.cart) {
+            const cx = p.x - p.hx * 0.95, cy = p.y - p.hy * 0.95, ax = p.hx * 0.5, ay = p.hy * 0.5, bx = -p.hy * 0.32, by = p.hx * 0.32
+            const q = [[cx + ax + bx, cy + ay + by], [cx + ax - bx, cy + ay - by], [cx - ax - bx, cy - ay - by], [cx - ax + bx, cy - ay + by]].map(([x, y]) => proj(x, y, 0.5).join(',')).join(' ')
+            tokens.push(<polygon key={`${n.id}c${w.idx}`} points={q} fill="#cbd5e1" stroke="#283044" strokeWidth={0.06} />)
+            if (w.tasks.length) { const [tx, ty] = proj(cx, cy, 0.9); tokens.push(<text key={`${n.id}ct${w.idx}`} x={tx} y={ty + 0.25} textAnchor="middle" fontSize={0.6} fontWeight={700} fill="#0c111d" style={{ pointerEvents: 'none' }}>{w.tasks.length}</text>) }
+          }
+          const [fx, fy] = proj(p.x, p.y, 0), [bx2, by2] = proj(p.x, p.y, 1.0)
+          if (view === 'ISO') tokens.push(<line key={`${n.id}l${w.idx}`} x1={fx} y1={fy} x2={bx2} y2={by2} stroke="#283044" strokeWidth={0.16} />)
+          tokens.push(<circle key={`${n.id}w${w.idx}`} cx={bx2} cy={by2} r={0.38} fill={STATE_COLOR[p.state]} stroke="#fff" strokeWidth={0.1}><title>{`작업자 ${w.idx + 1} · ${STATE_KO[p.state]}`}</title></circle>)
+        })
+      }
       const wkParam = (n.parameters.workers ?? n.parameters.zones ?? n.parameters.assignedWorkers) as number | undefined
-      if (wkParam) {
+      if (wkParam && n.type !== 'PICK_CREW') {
         // 작업자: 모델의 WORKER 클리어런스 안에, 자세(입식 ●/좌식 ■)로 표시
         const wk = Math.min(12, Math.round(wkParam))
         const busy = Math.min(wk, Math.ceil(rt.serving.length / (n.type === 'ASRS_SHUTTLE' ? 3 : 1)))
@@ -207,8 +228,8 @@ export default function Canvas() {
         const lvl = rt.h.level
         badges.push(
           <g key={`bd${n.id}`} transform={`translate(${bx},${by})`} style={{ pointerEvents: 'none' }}>
-            <rect x={n.type === 'DAS_WALL' ? -3.6 : -2.6} y={-1.15} width={n.type === 'DAS_WALL' ? 7.2 : 5.2} height={1.5} rx={0.35} fill={lvl === 'FAULT' ? '#dc2626' : lvl === 'CRITICAL' ? '#ea580c' : lvl === 'WARNING' ? '#d97706' : '#0f172a'} opacity={0.88} />
-            <text textAnchor="middle" y={-0.1} fontSize={0.95} fill="#fff" fontWeight={600}>{lvl === 'FAULT' ? '정지' : rt.sleeping ? '절전' : n.type === 'DAS_WALL' ? `셀 ${rt.slotsUsed}/${n.parameters.slots}${rt.held.length ? ` · 대기${rt.held.length}` : ''}` : `Q${ql} · ${(rt.emaUtil * 100).toFixed(0)}%`}</text>
+            <rect x={n.type === 'DAS_WALL' || n.type === 'PICK_CREW' ? -3.6 : -2.6} y={-1.15} width={n.type === 'DAS_WALL' || n.type === 'PICK_CREW' ? 7.2 : 5.2} height={1.5} rx={0.35} fill={lvl === 'FAULT' ? '#dc2626' : lvl === 'CRITICAL' ? '#ea580c' : lvl === 'WARNING' ? '#d97706' : '#0f172a'} opacity={0.88} />
+            <text textAnchor="middle" y={-0.1} fontSize={0.95} fill="#fff" fontWeight={600}>{lvl === 'FAULT' ? '정지' : rt.sleeping ? '절전' : n.type === 'DAS_WALL' ? `셀 ${rt.slotsUsed}/${n.parameters.slots}${rt.held.length ? ` · 대기${rt.held.length}` : ''}` : n.type === 'PICK_CREW' && rt.crew ? `작업 ${rt.crew.workers.filter(w => w.segs.length).length}/${rt.crew.workers.length} · Q${ql}` : `Q${ql} · ${(rt.emaUtil * 100).toFixed(0)}%`}</text>
           </g>)
       }
     }

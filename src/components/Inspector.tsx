@@ -2,6 +2,7 @@ import { AlertOctagon, Hammer, RotateCw, Trash2, Unplug, Wrench } from 'lucide-r
 import { useState } from 'react'
 import { modelsForClass, resolveSpec } from '../models/registry'
 import { ruleShort } from './LeftPanel'
+import { crewPose, STATE_COLOR, STATE_KO, type CrewRT, type CrewState } from '../crew'
 import { fmtClock } from '../orders'
 import { activeEngine, useWos } from '../store'
 import { Btn, KV, Meta, Section, Slider, Tabs, selectCls } from './ui'
@@ -66,6 +67,7 @@ function NodePanel() {
               <div className="mt-1 h-1.5 overflow-hidden rounded bg-slate-700"><div className="h-full bg-accent" style={{ width: `${Math.min(100, (rt.slotsUsed / (node.parameters.slots as number)) * 100)}%` }} /></div>
             </div>)}
           {node.type === 'DPS_ZONE' && <div className="mt-1.5 text-[11px] text-slate-300">평균 방문 존 {rt.procN ? (rt.zoneVisits / rt.procN).toFixed(2) : '-'} · 토트 분할 {rt.splits} · 넘침 예외 {rt.toteOverflows}</div>}
+          {node.type === 'PICK_CREW' && rt.crew && <CrewLive c={rt.crew} t={e!.t} />}
           {rt.procN > 0 && <div className="mt-1 text-[11px] text-slate-400">평균 공정시간 {(rt.procSec / rt.procN).toFixed(1)}초/건</div>}
           {phm && (
             <div className="mt-3">
@@ -220,5 +222,32 @@ function ModelCard() {
         </div>
       )}
     </Section>
+  )
+}
+
+/** 작업조 실시간: 상태별 인원 + 누적 시간 구성 + 오더당 이동거리 */
+function CrewLive({ c, t }: { c: CrewRT<unknown>; t: number }) {
+  const states: CrewState[] = ['CART', 'PICK', 'DROP', 'WAIT', 'WALK', 'IDLE']
+  const now = Object.fromEntries(states.map(k => [k, 0])) as Record<CrewState, number>
+  c.workers.forEach(w => now[crewPose(w, t, c.home).state]++)
+  const tot = Object.values(c.stats.sec).reduce((a, b) => a + b, 0) || 1
+  const st = c.stats
+  return (
+    <div className="mt-3">
+      <div className="mb-2 flex h-2 overflow-hidden rounded-full">{states.map(k => <div key={k} style={{ width: `${(st.sec[k] / tot) * 100}%`, background: STATE_COLOR[k] }} />)}</div>
+      <table className="w-full text-xs"><tbody>
+        {states.map(k => (
+          <tr key={k} className="h-6">
+            <td><span className="mr-2 inline-block h-2 w-2 rounded-full" style={{ background: STATE_COLOR[k] }} /><span className="text-slate-300">{STATE_KO[k]}</span></td>
+            <td className="text-right font-mono text-slate-100">{now[k]}명</td>
+            <td className="w-14 text-right font-mono text-slate-400">{((st.sec[k] / tot) * 100).toFixed(0)}%</td>
+          </tr>))}
+      </tbody></table>
+      <div className="my-2 h-px bg-white/[0.06]" />
+      <KV k="운행 · 처리 오더" v={`${st.trips} · ${st.orders}`} />
+      <KV k="카트 이동 · 빈손 복귀" v={`${(st.cartM / 1000).toFixed(2)} · ${(st.walkM / 1000).toFixed(2)} km`} />
+      <KV k="오더당 이동거리" v={st.orders ? `${((st.cartM + st.walkM) / st.orders).toFixed(1)} m` : '-'} tone="signal" />
+      <KV k="카트 적재 중" v={`${c.carried}건`} />
+    </div>
   )
 }

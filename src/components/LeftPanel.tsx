@@ -6,6 +6,7 @@ import { listModels, loadErrors, modelTemplate, vendors } from '../models/regist
 import type { OutputRule } from '../models/schema'
 import { fmtClock, fmtDur, profileSummary } from '../orders'
 import { activeEngine, useWos } from '../store'
+import { STATE_COLOR, STATE_KO } from '../crew'
 import { Btn, FileBtn, KV, Meta, NumInput, Section, Slider, Tabs, selectCls } from './ui'
 
 const TABS = {
@@ -363,6 +364,17 @@ function Sim({ tab }: { tab: string }) {
             </div>))}
         </div>
       </Section>
+      {r.rows.flatMap(x => (x.crew && x.crew.trips > 0 ? [{ ...x, crew: x.crew }] : [])).map(x => (
+        <Section key={x.id} title={`작업자 동선 · ${x.name}`}>
+          <div className="mb-2 flex h-2 overflow-hidden rounded-full">{(['CART', 'PICK', 'DROP', 'WAIT', 'WALK', 'IDLE'] as const).map(k => <div key={k} title={`${STATE_KO[k]} ${((x.crew.share[k] ?? 0) * 100).toFixed(0)}%`} style={{ width: `${(x.crew.share[k] ?? 0) * 100}%`, background: STATE_COLOR[k] }} />)}</div>
+          <div className="mb-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-400">{(['CART', 'PICK', 'DROP', 'WAIT', 'WALK', 'IDLE'] as const).map(k => <span key={k} className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full" style={{ background: STATE_COLOR[k] }} />{STATE_KO[k]} {((x.crew.share[k] ?? 0) * 100).toFixed(0)}%</span>)}</div>
+          <KV k="작업자 · 운행" v={`${x.crew.workers}명 · ${x.crew.trips}회`} />
+          <KV k="처리 오더 · 피킹 로케이션" v={`${x.crew.orders} · ${x.crew.picks}`} />
+          <KV k="총 이동 (카트 / 빈손)" v={`${((x.crew.cartM + x.crew.walkM) / 1000).toFixed(2)} km (${(x.crew.cartM / 1000).toFixed(2)} / ${(x.crew.walkM / 1000).toFixed(2)})`} />
+          <KV k="오더당 이동거리" v={`${x.crew.mPerOrder.toFixed(1)} m`} tone="signal" />
+          <KV k="오더당 작업시간" v={`${x.crew.secPerOrder.toFixed(0)} s`} />
+        </Section>
+      ))}
       {r.rows.some(x => (x.das || x.dps) && x.done > 0) && (
         <Section title="출고 규칙 (DAS · DPS)">
           {r.rows.filter(x => (x.das || x.dps) && x.done > 0).map(x => (

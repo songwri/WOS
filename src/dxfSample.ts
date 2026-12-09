@@ -141,9 +141,11 @@ export const expectedPositions = () => buildVirtualCenter().nodes.map(n => ({ bl
 /** 가상 DXF를 가져온 레이아웃에 가상센터의 인스턴스 오버라이드(인원 등)를 위치·모델로 매칭해 적용 */
 export const applyVirtualOverrides = <L extends { nodes: EquipNode[] }>(layout: L): L => {
   const v = buildVirtualCenter(), ov = virtualOverrides()
+  // 랙 구역 카트 피킹 작업조: 작업자가 통로를 걸어 다니며 피킹 후 카트를 끌고 포장대로 인계
+  const crew = layout.nodes.some(n => n.type === 'PICK_CREW') ? [] : [makeFromModel('generic.pick-crew', 44, 56.5, 0, 'crew_01', '카트 피킹 작업조 A', layout.nodes, { workers: 6 })]
   return {
     ...layout,
-    nodes: layout.nodes.map(n => {
+    nodes: [...layout.nodes, ...crew].map(n => {
       const src = v.nodes.find(s => s.modelId === n.modelId && Math.abs(s.x - n.x) < 0.05 && Math.abs(s.y - n.y) < 0.05)
       return src && ov[src.id] ? { ...n, parameters: { ...n.parameters, ...ov[src.id] } } : n
     }),

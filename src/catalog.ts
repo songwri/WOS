@@ -236,9 +236,30 @@ export const CATALOG: Record<EquipType, EquipSpec> = {
     params: { chargerSlots: 6 },
     schema: [{ key: 'chargerSlots', label: '충전 슬롯 수', group: '충전', kind: 'slider', min: 1, max: 20, step: 1, unit: '개' }],
   },
+  PICK_CREW: {
+    type: 'PICK_CREW', label: '카트 피킹 작업조', short: '작업조', category: 'MANUAL',
+    w: 4, h: 3, z: 1.1, color: '#14b8a6',
+    ports: [outP('p_out_1', 4, 1.5)],
+    params: { workers: 6, walkSpeedMps: 1.25, cartSpeedMps: 0.85, cartCapacity: 4, batchWaitSec: 45, pickSecPerLine: 14, pickSecPerUnit: 2.5, dropSecPerOrder: 8, dropFixedSec: 20, routing: 'NEAREST', workerLevel: 'MID', fatiguePct: 12 },
+    schema: [
+      { key: 'workers', label: '작업자 수', group: '인력', kind: 'slider', min: 1, max: 24, step: 1, unit: '명' },
+      { key: 'workerLevel', label: '숙련도', group: '인력', kind: 'select', options: LEVELS },
+      { key: 'fatiguePct', label: '피로 저하 (4h)', group: '인력', kind: 'slider', min: 0, max: 30, step: 1, unit: '%' },
+      { key: 'walkSpeedMps', label: '보행 속도 (빈손)', group: '이동', kind: 'slider', min: 0.6, max: 1.6, step: 0.05, unit: 'm/s' },
+      { key: 'cartSpeedMps', label: '카트 견인 속도', group: '이동', kind: 'slider', min: 0.4, max: 1.4, step: 0.05, unit: 'm/s' },
+      { key: 'routing', label: '피킹 동선', group: '이동', kind: 'select', options: [{ value: 'NEAREST', label: '최근접 순회' }, { value: 'S_SHAPE', label: 'S자 통로 순회' }] },
+      { key: 'pickSecPerLine', label: '로케이션 체류 (라인당)', group: '체류', kind: 'slider', min: 4, max: 60, step: 1, unit: '초' },
+      { key: 'pickSecPerUnit', label: '집품 (개당)', group: '체류', kind: 'slider', min: 0.5, max: 10, step: 0.5, unit: '초' },
+      { key: 'dropFixedSec', label: '인계 고정 시간', group: '체류', kind: 'slider', min: 0, max: 120, step: 5, unit: '초' },
+      { key: 'dropSecPerOrder', label: '인계 (오더당)', group: '체류', kind: 'slider', min: 0, max: 30, step: 1, unit: '초' },
+      { key: 'cartCapacity', label: '카트 적재 오더 수', group: '배치', kind: 'slider', min: 1, max: 12, step: 1, unit: '건' },
+      { key: 'batchWaitSec', label: '배치 대기 한도', group: '배치', kind: 'slider', min: 0, max: 300, step: 5, unit: '초' },
+    ],
+    workstation: { posture: 'STANDING', inductionSide: 'FRONT' },
+  },
 }
 
-export const EQUIP_ORDER: EquipType[] = ['PALLET_RACK', 'ASRS_SHUTTLE', 'GTP_AMR', 'MANUAL_ZONE', 'AGV_FLEET', 'CHARGER', 'CONVEYOR', 'SORTER', 'GTP_STATION', 'QPS_ZONE', 'DPS_ZONE', 'DAS_WALL', 'WORKBENCH', 'PACKING', 'PALLETIZER']
+export const EQUIP_ORDER: EquipType[] = ['PALLET_RACK', 'ASRS_SHUTTLE', 'GTP_AMR', 'MANUAL_ZONE', 'PICK_CREW', 'AGV_FLEET', 'CHARGER', 'CONVEYOR', 'SORTER', 'GTP_STATION', 'QPS_ZONE', 'DPS_ZONE', 'DAS_WALL', 'WORKBENCH', 'PACKING', 'PALLETIZER']
 
 export const DEFAULT_GLOBAL: GlobalParams = {
   autoZoneRatioPct: 75, manualZoneRatioPct: 25, subWaveSize: 500, nextWaveReleasePct: 80,
@@ -252,5 +273,5 @@ export const HEALTH_BASE: Record<EquipType, { vib: number; cur: number; temp: nu
   QPS_ZONE: { vib: 0.8, cur: 3, temp: 30 }, PACKING: { vib: 1.8, cur: 8, temp: 40 },
   PALLETIZER: { vib: 2.4, cur: 22, temp: 50 }, CHARGER: { vib: 0, cur: 3, temp: 30 },
   PALLET_RACK: { vib: 0, cur: 0, temp: 25 }, WORKBENCH: { vib: 0.4, cur: 1, temp: 28 }, DPS_ZONE: { vib: 0.6, cur: 2, temp: 30 },
-  DAS_WALL: { vib: 0.5, cur: 2, temp: 30 }, GTP_AMR: { vib: 1.5, cur: 10, temp: 38 },
+  DAS_WALL: { vib: 0.5, cur: 2, temp: 30 }, GTP_AMR: { vib: 1.5, cur: 10, temp: 38 }, PICK_CREW: { vib: 0, cur: 0, temp: 25 },
 }
