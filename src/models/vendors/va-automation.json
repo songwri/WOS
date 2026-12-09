@@ -1,0 +1,113 @@
+[
+  {
+    "modelId": "va.conveyor.roller-3m", "class": "CONVEYOR", "vendor": "VA 오토메이션", "name": "VA 토트 롤러 컨베이어 3m", "virtual": true,
+    "dxfAliases": ["VA-CONV-3*", "CONV_TOTE_3*"],
+    "geometry": { "w": 3, "h": 0.8, "z": 0.75 },
+    "ports": [
+      { "portId": "p_in_1", "direction": "IN", "offsetX": 0, "offsetY": 0.4, "carrier": "TOTE", "heightM": 0.75 },
+      { "portId": "p_out_1", "direction": "OUT", "offsetX": 3, "offsetY": 0.4, "carrier": "TOTE", "heightM": 0.75 }
+    ],
+    "params": { "speedMps": 0.8, "maxCapacity": 6, "sleepTimeoutSec": 20 },
+    "paramRanges": { "speedMps": { "min": 0.3, "max": 1.2, "source": "가상 사양" } },
+    "provenance": { "source": "가상 데이터 (예시)", "confidence": "ASSUMED" }
+  },
+  {
+    "modelId": "va.conveyor.roller-6m", "class": "CONVEYOR", "vendor": "VA 오토메이션", "name": "VA 토트 롤러 컨베이어 6m", "virtual": true,
+    "dxfAliases": ["VA-CONV-6*", "CONV_TOTE_6*"],
+    "geometry": { "w": 6, "h": 0.8, "z": 0.75 },
+    "ports": [
+      { "portId": "p_in_1", "direction": "IN", "offsetX": 0, "offsetY": 0.4, "carrier": "TOTE", "heightM": 0.75 },
+      { "portId": "p_out_1", "direction": "OUT", "offsetX": 6, "offsetY": 0.4, "carrier": "TOTE", "heightM": 0.75 }
+    ],
+    "params": { "speedMps": 0.8, "maxCapacity": 12, "sleepTimeoutSec": 20 },
+    "paramRanges": { "speedMps": { "min": 0.3, "max": 1.2, "source": "가상 사양" } },
+    "provenance": { "source": "가상 데이터 (예시)", "confidence": "ASSUMED" }
+  },
+  {
+    "modelId": "va.workbench.standing", "class": "WORKBENCH", "vendor": "VA 오토메이션", "name": "VA 입식 검수·합포 작업대", "virtual": true,
+    "description": "서서 작업. 토트 투입 → 검수 → 박스 포장 → 라벨. 회전율 높음, 피로 누적 큼.",
+    "dxfAliases": ["VA-WB-ST*", "WB_STAND*"],
+    "geometry": { "w": 3, "h": 1.4, "z": 0.9 },
+    "ports": [
+      { "portId": "p_in_1", "direction": "IN", "offsetX": 0, "offsetY": 0.7, "carrier": "TOTE" },
+      { "portId": "p_out_1", "direction": "OUT", "offsetX": 3, "offsetY": 0.7, "carrier": "CARTON" }
+    ],
+    "clearances": [{ "kind": "WORKER", "x": 0, "y": 1.4, "w": 3, "h": 1.2 }],
+    "workstation": { "posture": "STANDING", "workersPerStation": 1, "inductionSide": "FRONT", "workHeightM": 0.9, "reachM": 0.65 },
+    "process": [
+      { "step": "SCAN", "label": "토트 스캔", "fixedSec": 3 },
+      { "step": "CHECK", "label": "상품 검수", "perUnitSec": 2.4, "cv": 0.25 },
+      { "step": "PACK", "label": "박스 포장", "perUnitSec": 1.6, "fixedSec": 8 },
+      { "step": "LABEL", "label": "송장 부착", "fixedSec": 5 }
+    ],
+    "params": { "workers": 1, "workerLevel": "MID", "fatiguePct": 18, "wipLimit": 8 },
+    "provenance": { "source": "가상 데이터 (예시)", "confidence": "ASSUMED" }
+  },
+  {
+    "modelId": "va.workbench.seated", "class": "WORKBENCH", "vendor": "VA 오토메이션", "name": "VA 좌식 검수·합포 작업대", "virtual": true,
+    "description": "앉아서 작업. 리치 제한으로 단위 처리 약간 느리나 피로 누적이 적음.",
+    "dxfAliases": ["VA-WB-SIT*", "WB_SEAT*"],
+    "geometry": { "w": 3, "h": 1.6, "z": 0.75 },
+    "ports": [
+      { "portId": "p_in_1", "direction": "IN", "offsetX": 0, "offsetY": 0.8, "carrier": "TOTE" },
+      { "portId": "p_out_1", "direction": "OUT", "offsetX": 3, "offsetY": 0.8, "carrier": "CARTON" }
+    ],
+    "clearances": [{ "kind": "WORKER", "x": 0, "y": 1.6, "w": 3, "h": 1.4 }],
+    "workstation": { "posture": "SITTING", "workersPerStation": 1, "inductionSide": "FRONT", "workHeightM": 0.72, "reachM": 0.55 },
+    "process": [
+      { "step": "SCAN", "label": "토트 스캔", "fixedSec": 3 },
+      { "step": "CHECK", "label": "상품 검수", "perUnitSec": 2.4, "cv": 0.2 },
+      { "step": "PACK", "label": "박스 포장", "perUnitSec": 1.6, "fixedSec": 8 },
+      { "step": "LABEL", "label": "송장 부착", "fixedSec": 5 }
+    ],
+    "params": { "workers": 1, "workerLevel": "MID", "fatiguePct": 18, "wipLimit": 8 },
+    "provenance": { "source": "가상 데이터 (예시)", "confidence": "ASSUMED" }
+  },
+  {
+    "modelId": "va.dps.4zone", "class": "DPS_ZONE", "vendor": "VA 오토메이션", "name": "VA DPS 4존 릴레이 라인", "virtual": true,
+    "description": "토트가 존을 따라 릴레이. 피킹 없는 존은 건너뛰고(Zone Skip), 토트 용량 초과 시 분할.",
+    "dxfAliases": ["VA-DPS*", "DPS_4*"],
+    "geometry": { "w": 14, "h": 2.4, "z": 2.2 },
+    "ports": [
+      { "portId": "p_in_1", "direction": "IN", "offsetX": 0, "offsetY": 1.2, "carrier": "TOTE" },
+      { "portId": "p_out_1", "direction": "OUT", "offsetX": 14, "offsetY": 1.2, "carrier": "TOTE" }
+    ],
+    "clearances": [{ "kind": "WORKER", "x": 0, "y": 2.4, "w": 14, "h": 1.2 }],
+    "workstation": { "posture": "STANDING", "workersPerStation": 1, "inductionSide": "FRONT" },
+    "process": [
+      { "step": "LIGHT_PICK", "label": "표시기 피킹", "perLineSec": 5.5, "perUnitSec": 1.0 },
+      { "step": "CONFIRM", "label": "완료 버튼", "fixedSec": 1 }
+    ],
+    "outputRule": { "kind": "DPS", "zoneSkip": true, "relaySec": 3, "splitOnFull": true, "toteCapacityL": 45, "splitPenaltySec": 12 },
+    "params": { "zones": 4, "workerLevel": "MID", "fatiguePct": 12, "wipLimit": 24 },
+    "provenance": { "source": "가상 데이터 (예시)", "confidence": "ASSUMED" }
+  },
+  {
+    "modelId": "va.das.48", "class": "DAS_WALL", "vendor": "VA 오토메이션", "name": "VA DAS 48셀 표시등 월", "virtual": true,
+    "description": "오더 도착 시 셀 고정 예약, 셀 완료 즉시 출고. 셀 부족 시 다음 월로 우회.",
+    "dxfAliases": ["VA-DAS*", "DAS_48*"],
+    "geometry": { "w": 6, "h": 2, "z": 2.2 },
+    "ports": [
+      { "portId": "p_in_1", "direction": "IN", "offsetX": 0, "offsetY": 1, "carrier": "TOTE" },
+      { "portId": "p_out_1", "direction": "OUT", "offsetX": 6, "offsetY": 1, "carrier": "TOTE" }
+    ],
+    "clearances": [{ "kind": "WORKER", "x": 0, "y": 2, "w": 6, "h": 1.2 }],
+    "workstation": { "posture": "STANDING", "workersPerStation": 1, "inductionSide": "FRONT" },
+    "process": [
+      { "step": "SCAN", "label": "상품 스캔", "perUnitSec": 1.2 },
+      { "step": "PUT", "label": "셀 투입(표시등)", "perUnitSec": 2.0 }
+    ],
+    "outputRule": { "kind": "DAS", "slotAssign": "ORDER_FIXED", "releaseMode": "SLOT_COMPLETE", "slotClearSec": 18, "overflow": "NEXT_WALL", "lightMode": "PUT_TO_LIGHT" },
+    "params": { "workers": 2, "slots": 48, "workerLevel": "MID", "fatiguePct": 10, "wipLimit": 60 },
+    "paramRanges": { "slots": { "min": 24, "max": 72, "source": "가상 사양" } },
+    "provenance": { "source": "가상 데이터 (예시)", "confidence": "ASSUMED" }
+  },
+  {
+    "modelId": "va.rack.selective", "class": "PALLET_RACK", "vendor": "VA 오토메이션", "name": "VA 선택식 팔레트랙 (단열)", "virtual": true,
+    "dxfAliases": ["VA-RACK*", "RACK_SEL*"],
+    "geometry": { "w": 27, "h": 1.1, "z": 7.5 },
+    "ports": [],
+    "params": { "bays": 10, "bayWidthM": 2.7, "depthM": 1.1, "backToBack": false, "levels": 5, "levelHeightM": 1.5, "aisleM": 3.2, "forklifts": 2, "forkSpeedMps": 2.2, "liftSpeedMps": 0.4, "handlingSec": 30 },
+    "provenance": { "source": "가상 데이터 (예시)", "confidence": "ASSUMED" }
+  }
+]

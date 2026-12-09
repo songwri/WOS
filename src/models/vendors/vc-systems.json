@@ -1,0 +1,61 @@
+[
+  {
+    "modelId": "vc.shuttle.4way-tote", "class": "ASRS_SHUTTLE", "vendor": "VC 시스템즈", "name": "VC 4-Way 토트 셔틀 랙", "virtual": true,
+    "description": "토트 셔틀 보관. 출고 포트 2개, 상단 정비 통로 필요.",
+    "dxfAliases": ["VC-SHUTTLE*", "SHUTTLE_4W*"],
+    "geometry": { "w": 14, "h": 8, "z": 8 },
+    "ports": [
+      { "portId": "p_in_1", "direction": "IN", "offsetX": 0, "offsetY": 4, "carrier": "TOTE" },
+      { "portId": "p_out_1", "direction": "OUT", "offsetX": 14, "offsetY": 2.5, "carrier": "TOTE" },
+      { "portId": "p_out_2", "direction": "OUT", "offsetX": 14, "offsetY": 5.5, "carrier": "TOTE" }
+    ],
+    "clearances": [{ "kind": "MAINT", "x": 0, "y": -1.2, "w": 14, "h": 1.2 }],
+    "params": { "abcSlottingStrictness": 0.8, "honeycombRatio": 0.3, "dualCycleRatio": 0.75, "assignedWorkers": 4, "workerCycleTimeSec": 10, "bufferPauseThreshold": 12, "fatiguePct": 12 },
+    "provenance": { "source": "가상 데이터 (예시)", "confidence": "ASSUMED" }
+  },
+  {
+    "modelId": "vc.gtp-station.standing", "class": "GTP_STATION", "vendor": "VC 시스템즈", "name": "VC 입식 GTP 스테이션 (토트 투입)", "virtual": true,
+    "description": "소스 토트 → 오더 토트 피킹. 서서 작업, 처리 빠름.",
+    "dxfAliases": ["VC-GTP-ST*"],
+    "geometry": { "w": 5, "h": 3, "z": 1.6 },
+    "ports": [
+      { "portId": "p_in_1", "direction": "IN", "offsetX": 0, "offsetY": 1.5, "carrier": "TOTE" },
+      { "portId": "p_out_1", "direction": "OUT", "offsetX": 5, "offsetY": 1.5, "carrier": "TOTE" }
+    ],
+    "clearances": [{ "kind": "WORKER", "x": 0, "y": 3, "w": 5, "h": 1.2 }],
+    "workstation": { "posture": "STANDING", "workersPerStation": 1, "inductionSide": "FRONT", "workHeightM": 0.95 },
+    "process": [
+      { "step": "PICK", "label": "토트 피킹", "perLineSec": 3.5, "perUnitSec": 1.0 },
+      { "step": "PUT", "label": "오더 토트 투입", "fixedSec": 1.5 }
+    ],
+    "params": { "workers": 2, "secPerBox": 10, "workerLevel": "MID", "wipLimit": 12, "wCutoff": 0.4, "wSameSku": 0.3, "wBoxSpec": 0.3 },
+    "provenance": { "source": "가상 데이터 (예시)", "confidence": "ASSUMED" }
+  },
+  {
+    "modelId": "vc.dps.6zone", "class": "DPS_ZONE", "vendor": "VC 시스템즈", "name": "VC DPS 6존 플로우 라인", "virtual": true,
+    "description": "모든 존을 통과(Pass-all), 분할 없음. 단순하나 저라인 오더에 비효율.",
+    "dxfAliases": ["VC-DPS*", "DPS_6*"],
+    "geometry": { "w": 18, "h": 2.4, "z": 2.2 },
+    "ports": [
+      { "portId": "p_in_1", "direction": "IN", "offsetX": 0, "offsetY": 1.2, "carrier": "TOTE" },
+      { "portId": "p_out_1", "direction": "OUT", "offsetX": 18, "offsetY": 1.2, "carrier": "TOTE" }
+    ],
+    "clearances": [{ "kind": "WORKER", "x": 0, "y": 2.4, "w": 18, "h": 1.2 }],
+    "workstation": { "posture": "STANDING", "workersPerStation": 1, "inductionSide": "FRONT" },
+    "process": [
+      { "step": "LIGHT_PICK", "label": "표시기 피킹", "perLineSec": 5.0, "perUnitSec": 1.0 },
+      { "step": "CONFIRM", "label": "완료 버튼", "fixedSec": 1 }
+    ],
+    "outputRule": { "kind": "DPS", "zoneSkip": false, "relaySec": 2.5, "splitOnFull": false, "toteCapacityL": 50, "splitPenaltySec": 0 },
+    "params": { "zones": 6, "workerLevel": "MID", "fatiguePct": 12, "wipLimit": 30 },
+    "provenance": { "source": "가상 데이터 (예시)", "confidence": "ASSUMED" }
+  },
+  {
+    "modelId": "vc.rack.double-deep", "class": "PALLET_RACK", "vendor": "VC 시스템즈", "name": "VC 복열 팔레트랙 (Back-to-Back)", "virtual": true,
+    "dxfAliases": ["VC-RACK*", "RACK_DBL*"],
+    "geometry": { "w": 27, "h": 2.5, "z": 9 },
+    "ports": [],
+    "params": { "bays": 10, "bayWidthM": 2.7, "depthM": 1.1, "backToBack": true, "levels": 6, "levelHeightM": 1.5, "aisleM": 3.4, "forklifts": 2, "forkSpeedMps": 2.0, "liftSpeedMps": 0.4, "handlingSec": 35 },
+    "provenance": { "source": "가상 데이터 (예시)", "confidence": "ASSUMED" }
+  }
+]

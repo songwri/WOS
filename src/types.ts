@@ -1,12 +1,14 @@
 export type EquipType =
   | 'ASRS_SHUTTLE' | 'MANUAL_ZONE' | 'AGV_FLEET' | 'CONVEYOR' | 'SORTER'
   | 'GTP_STATION' | 'QPS_ZONE' | 'PACKING' | 'PALLETIZER' | 'CHARGER'
+  | 'PALLET_RACK' | 'WORKBENCH' | 'DPS_ZONE' | 'DAS_WALL' | 'GTP_AMR'
 
 export type Category = 'STORAGE' | 'MANUAL' | 'TRANSPORT' | 'SORT' | 'PICK' | 'PACK' | 'AUX'
 export type Rotation = 0 | 90 | 180 | 270
 export type Params = Record<string, number | string | boolean>
 
-export interface Port { portId: string; direction: 'IN' | 'OUT'; offsetX: number; offsetY: number }
+export type Carrier = 'TOTE' | 'CARTON' | 'PALLET' | 'POD' | 'ANY'
+export interface Port { portId: string; direction: 'IN' | 'OUT'; offsetX: number; offsetY: number; carrier?: Carrier }
 export interface Obstacle { id: string; type: 'PILLAR'; x: number; y: number; w: number; h: number }
 export interface Wall { x1: number; y1: number; x2: number; y2: number }
 
@@ -15,6 +17,7 @@ export type HealthLevel = 'OK' | 'WARNING' | 'CRITICAL' | 'FAULT'
 
 export interface EquipNode {
   id: string; type: EquipType; name: string
+  modelId: string                // 제조사 모델 ID (레지스트리)
   x: number; y: number; rotation: Rotation
   ports: Port[]
   parameters: Params
@@ -47,7 +50,7 @@ export interface Order {
   orderId: string; priority: 'URGENT' | 'NORMAL'
   cutoffSec: number          // 시뮬레이션 시작 기준 마감(초)
   orderType: 'SINGLE' | 'MULTI_LINE'
-  lines: number; skuClass: 'A' | 'B' | 'C'; skuKey: number; boxType: number
+  lines: number; units?: number; skuClass: 'A' | 'B' | 'C'; skuKey: number; boxType: number
   irregular: boolean; volumeL: number; weightKg: number
   batchNo: number
   arriveSec: number         // 시뮬레이션 내 하달 시각(정기=0, 긴급=수시)

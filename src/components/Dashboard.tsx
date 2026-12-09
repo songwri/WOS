@@ -27,8 +27,8 @@ export default function Dashboard() {
         <Stat label="활성 알람" value={String(act.length)} tone={act.some(a => a.level === 'CRITICAL') ? 'bad' : act.length ? 'warn' : 'ok'} />
         <div className="flex-1" />
         <div className="grid grid-cols-3 gap-x-4 gap-y-0.5 text-[11px] text-slate-300">
-          {[['AS/RS', k.utilByCat.auto], ['수작업', k.utilByCat.manual], ['이송', k.utilByCat.transport], ['피킹', k.utilByCat.pick], ['소터', k.utilByCat.sorter], ['포장', k.utilByCat.pack]].map(([n, v]) => (
-            <div key={n as string} className="flex items-center gap-1.5"><span className="w-10">{n}</span><div className="h-1.5 w-14 overflow-hidden rounded bg-slate-700"><div className="h-full bg-sky-500" style={{ width: `${v}%` }} /></div><span className="w-8 text-right font-mono">{(v as number).toFixed(0)}%</span></div>
+          {[['자동보관', k.utilByCat.auto], ['수작업', k.utilByCat.manual], ['이송', k.utilByCat.transport], ['피킹', k.utilByCat.pick], ['분류', k.utilByCat.sorter], ['포장', k.utilByCat.pack]].map(([n, v]) => (
+            <div key={n as string} className="flex items-center gap-1.5"><span className="w-12">{n}</span><div className="h-1.5 w-14 overflow-hidden rounded bg-slate-700"><div className="h-full bg-sky-500" style={{ width: `${v}%` }} /></div><span className="w-8 text-right font-mono">{(v as number).toFixed(0)}%</span></div>
           ))}
         </div>
         <button onClick={() => setOpen(!open)} className="ml-2 rounded p-1 text-slate-400 hover:bg-slate-700">{open ? <ChevronDown size={16} /> : <ChevronUp size={16} />}</button>

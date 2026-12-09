@@ -1,8 +1,9 @@
 import type * as React from 'react'
-import { Box, Download, FileUp, Gauge, Layers, LayoutGrid, Map as MapIcon, Pause, Play, RotateCcw, Settings2, Square, Thermometer, Upload, Zap, Cable } from 'lucide-react'
+import { Box, Download, FileUp, Gauge, Layers, LayoutGrid, Map as MapIcon, Pause, Play, RotateCcw, Settings2, Square, Thermometer, Zap, Cable } from 'lucide-react'
 import { useRef } from 'react'
 import { CATALOG } from '../catalog'
-import { makeNode } from '../geometry'
+import { makeFromModel } from '../geometry'
+import { genericId, getModel } from '../models/registry'
 import { fmtClock } from '../orders'
 import { activeEngine, useWos } from '../store'
 import type { Mode, WarehouseLayout } from '../types'
@@ -28,7 +29,7 @@ export default function Toolbar() {
         scaleMeterPerPixel: s.layout.scaleMeterPerPixel, widthMeters: s.layout.widthMeters, heightMeters: s.layout.heightMeters,
         obstacles: s.layout.obstacles,
         nodes: s.layout.nodes.map(n => ({
-          id: n.id, type: n.type, name: n.name, x: n.x, y: n.y, rotation: n.rotation, ports: n.ports, parameters: n.parameters,
+          id: n.id, type: n.type, modelId: n.modelId, name: n.name, x: n.x, y: n.y, rotation: n.rotation, ports: n.ports, parameters: n.parameters,
           health: e?.rt.get(n.id) ? { status: e.rt.get(n.id)!.h.level, vibrationLevel: +e.rt.get(n.id)!.h.vib.toFixed(2), predictedRulHours: +e.rt.get(n.id)!.h.rulHours.toFixed(0) } : n.health,
         })),
         edges: s.layout.edges.map(({ id, fromNode, fromPort, toNode, toPort, snapped }) => ({ id, fromNode, fromPort, toNode, toPort, snapped })),
@@ -45,9 +46,10 @@ export default function Toolbar() {
     try {
       const j = JSON.parse(await f.text())
       const wl = j.warehouseLayout ?? j
-      const nodes = (wl.nodes ?? []).filter((n: { type: string }) => CATALOG[n.type as keyof typeof CATALOG]).map((n: { type: keyof typeof CATALOG; x: number; y: number; rotation?: 0 | 90 | 180 | 270; id: string; name: string; parameters?: Record<string, number | string | boolean>; health?: undefined }) => {
-        const m = makeNode(n.type, n.x ?? 0, n.y ?? 0, n.rotation ?? 0, n.id, n.name)
-        m.parameters = { ...m.parameters, ...(n.parameters ?? {}) }
+      type In = { type: keyof typeof CATALOG; modelId?: string; x: number; y: number; rotation?: 0 | 90 | 180 | 270; id: string; name: string; parameters?: Record<string, number | string | boolean> }
+      const nodes = (wl.nodes ?? []).filter((n: In) => CATALOG[n.type]).map((n: In) => {
+        const mid = n.modelId && getModel(n.modelId)?.class === n.type ? n.modelId : genericId(n.type)
+        const m = makeFromModel(mid, n.x ?? 0, n.y ?? 0, n.rotation ?? 0, n.id, n.name, [], n.parameters ?? {})
         return m
       })
       const l: WarehouseLayout = { scaleMeterPerPixel: wl.scaleMeterPerPixel ?? 0.05, widthMeters: wl.widthMeters ?? 80, heightMeters: wl.heightMeters ?? 50, minAisleMeters: 2.5, obstacles: wl.obstacles ?? [], walls: wl.walls ?? [], nodes, edges: [] }
@@ -93,7 +95,9 @@ export default function Toolbar() {
         <Btn onClick={exportJson}><Download size={13} />JSON</Btn>
         <Btn onClick={() => fileRef.current?.click()}><FileUp size={13} />불러오기</Btn>
         <input ref={fileRef} type="file" accept=".json" hidden onChange={e => { const f = e.target.files?.[0]; if (f) importJson(f); e.target.value = '' }} />
-        <Btn tone="ghost" title="샘플 레이아웃으로 초기화" onClick={() => s.resetSample()}><Upload size={13} className="rotate-180" />샘플</Btn>
+        <select title="샘플 레이아웃" value="" onChange={e => { if (e.target.value) s.loadSample(e.target.value as 'virtual' | 'basic') }} className="rounded bg-slate-800 px-1.5 py-1.5 text-xs text-slate-300">
+          <option value="">샘플…</option><option value="virtual">가상 DXF 센터</option><option value="basic">기본 샘플(AMR·소터)</option>
+        </select>
       </div>
     </div>
   )

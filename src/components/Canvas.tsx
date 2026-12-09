@@ -1,7 +1,7 @@
 import type * as React from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CATALOG } from '../catalog'
-import { buildNavGrid, footprint, portWorld } from '../geometry'
+import { buildNavGrid, clearancesOf, footprint, portWorld, rotLocal } from '../geometry'
+import { portsOf, resolveSpec } from '../models/registry'
 import type { EquipNode } from '../types'
 import { activeEngine, useWos } from '../store'
 import type { RT } from '../engine'
@@ -26,7 +26,7 @@ interface Drag { id: string; offX: number; offY: number; sx: number; sy: number;
 
 export default function Canvas() {
   const st = useWos()
-  const { layout, view, mode, selected, issues, showHeat, showNav, showPorts, showWarn, calib } = st
+  const { layout, view, mode, selected, issues, showHeat, showNav, showPorts, showWarn, calib, areaPick, rackArea } = st
   const svgRef = useRef<SVGSVGElement>(null)
   const [vp, setVp] = useState({ tx: 0, ty: 0, k: 10 })
   const [drag, setDrag] = useState<Drag | null>(null)
@@ -67,6 +67,7 @@ export default function Canvas() {
   }
 
   const onBgDown = (e: React.PointerEvent) => {
+    if (areaPick) { st.setAreaPick([...areaPick, toWorld(e.clientX, e.clientY)]); return }
     if (calib.calibrating > 0) {
       const w = toWorld(e.clientX, e.clientY)
       const pts = [...calib.pts, w]
@@ -100,7 +101,7 @@ export default function Canvas() {
   }
   const onNodeDown = (e: React.PointerEvent, n: EquipNode) => {
     e.stopPropagation()
-    if (calib.calibrating > 0) return onBgDown(e)
+    if (calib.calibrating > 0 || areaPick) return onBgDown(e)
     st.select(n.id)
     if (mode !== 'DESIGN') return
     const w = toWorld(e.clientX, e.clientY)
@@ -109,10 +110,10 @@ export default function Canvas() {
   }
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault()
-    const type = e.dataTransfer.getData('equip/type') as keyof typeof CATALOG
-    if (!type || mode !== 'DESIGN') return
+    const modelId = e.dataTransfer.getData('equip/model')
+    if (!modelId || mode !== 'DESIGN') return
     const w = toWorld(e.clientX, e.clientY)
-    st.addNode(type, w.x, w.y)
+    st.addNode(modelId, w.x, w.y)
   }
 
   // ── 정적 레이어
@@ -154,11 +155,12 @@ export default function Canvas() {
   if (eng && mode !== 'DESIGN') {
     for (const n of layout.nodes) {
       const rt: RT | undefined = eng.rt.get(n.id); if (!rt) continue
-      const spec = CATALOG[n.type], r = footprint(n)
-      const ins = n.ports.filter(p => p.direction === 'IN').map(p => portWorld(n, p)), outs = n.ports.filter(p => p.direction === 'OUT').map(p => portWorld(n, p))
+      const spec = resolveSpec(n), r = footprint(n)
+      const ports = portsOf(n)
+      const ins = ports.filter(p => p.direction === 'IN').map(p => portWorld(n, p)), outs = ports.filter(p => p.direction === 'OUT').map(p => portWorld(n, p))
       const a = ins[0] ?? { x: r.x + 0.3, y: r.y + r.h / 2 }, b = outs[0] ?? { x: r.x + r.w - 0.3, y: r.y + r.h / 2 }
-      if (n.type === 'AGV_FLEET') {
-        const cnt = Math.min(14, Math.max(1, Math.round((n.parameters.robotCount as number) ?? 8)))
+      if (n.type === 'AGV_FLEET' || n.type === 'GTP_AMR') {
+        const cnt = Math.min(n.type === 'GTP_AMR' ? 24 : 14, Math.max(1, Math.round((n.parameters.robotCount ?? n.parameters.robots ?? 8) as number)))
         const busy = rt.serving.length
         for (let i = 0; i < cnt; i++) {
           const ph = t * 0.15 * (1 + (i % 3) * 0.2) + i * 1.7
@@ -169,13 +171,21 @@ export default function Canvas() {
         }
         continue
       }
-      if (n.type === 'MANUAL_ZONE' || n.type === 'ASRS_SHUTTLE' || n.type === 'GTP_STATION' || n.type === 'QPS_ZONE') {
-        // 작업자 점
-        const wk = Math.min(10, Math.round((n.parameters.workers ?? n.parameters.assignedWorkers ?? 0) as number))
+      const wkParam = (n.parameters.workers ?? n.parameters.zones ?? n.parameters.assignedWorkers) as number | undefined
+      if (wkParam) {
+        // 작업자: 모델의 WORKER 클리어런스 안에, 자세(입식 ●/좌식 ■)로 표시
+        const wk = Math.min(12, Math.round(wkParam))
         const busy = Math.min(wk, Math.ceil(rt.serving.length / (n.type === 'ASRS_SHUTTLE' ? 3 : 1)))
+        const zone = clearancesOf(n).find(c => c.kind === 'WORKER')?.rect ?? { x: r.x, y: r.y + r.h + 0.1, w: r.w, h: 1 }
+        const seated = spec.workstation?.posture === 'SITTING'
+        const horiz = zone.w >= zone.h
         for (let i = 0; i < wk; i++) {
-          const [px, py] = proj(r.x + 0.8 + (i % 5) * 0.9, r.y + r.h + 0.5 + Math.floor(i / 5) * 0.8, 0.2)
-          tokens.push(<circle key={`${n.id}w${i}`} cx={px} cy={py} r={0.32} fill={i < busy ? '#f59e0b' : '#cbd5e1'} />)
+          const f = (i + 0.5) / wk
+          const [px, py] = proj(horiz ? zone.x + zone.w * f : zone.x + zone.w / 2, horiz ? zone.y + zone.h / 2 : zone.y + zone.h * f, 0.2)
+          const fill = i < busy ? '#f59e0b' : '#cbd5e1'
+          tokens.push(seated
+            ? <rect key={`${n.id}w${i}`} x={px - 0.3} y={py - 0.3} width={0.6} height={0.6} rx={0.12} fill={fill} stroke="#78350f" strokeWidth={0.06} />
+            : <circle key={`${n.id}w${i}`} cx={px} cy={py} r={0.32} fill={fill} stroke="#78350f" strokeWidth={0.06} />)
         }
       }
       let k = 0
@@ -197,8 +207,8 @@ export default function Canvas() {
         const lvl = rt.h.level
         badges.push(
           <g key={`bd${n.id}`} transform={`translate(${bx},${by})`} style={{ pointerEvents: 'none' }}>
-            <rect x={-2.6} y={-1.15} width={5.2} height={1.5} rx={0.35} fill={lvl === 'FAULT' ? '#dc2626' : lvl === 'CRITICAL' ? '#ea580c' : lvl === 'WARNING' ? '#d97706' : '#0f172a'} opacity={0.88} />
-            <text textAnchor="middle" y={-0.1} fontSize={0.95} fill="#fff" fontWeight={600}>{lvl === 'FAULT' ? '정지' : rt.sleeping ? '절전' : `Q${ql} · ${(rt.emaUtil * 100).toFixed(0)}%`}</text>
+            <rect x={n.type === 'DAS_WALL' ? -3.6 : -2.6} y={-1.15} width={n.type === 'DAS_WALL' ? 7.2 : 5.2} height={1.5} rx={0.35} fill={lvl === 'FAULT' ? '#dc2626' : lvl === 'CRITICAL' ? '#ea580c' : lvl === 'WARNING' ? '#d97706' : '#0f172a'} opacity={0.88} />
+            <text textAnchor="middle" y={-0.1} fontSize={0.95} fill="#fff" fontWeight={600}>{lvl === 'FAULT' ? '정지' : rt.sleeping ? '절전' : n.type === 'DAS_WALL' ? `셀 ${rt.slotsUsed}/${n.parameters.slots}${rt.held.length ? ` · 대기${rt.held.length}` : ''}` : `Q${ql} · ${(rt.emaUtil * 100).toFixed(0)}%`}</text>
           </g>)
       }
     }
@@ -214,7 +224,7 @@ export default function Canvas() {
   }
 
   const bg = layout.background
-  const cursor = calib.calibrating > 0 ? 'crosshair' : drag ? 'grabbing' : 'default'
+  const cursor = calib.calibrating > 0 || areaPick ? 'crosshair' : drag ? 'grabbing' : 'default'
 
   return (
     <div className="relative w-full h-full">
@@ -236,8 +246,14 @@ export default function Canvas() {
         {layout.walls.map((w, i) => { const [a, b] = proj(w.x1, w.y1), [c, d] = proj(w.x2, w.y2); return <line key={`w${i}`} x1={a} y1={b} x2={c} y2={d} stroke="#334155" strokeWidth={0.28} strokeLinecap="round" /> })}
         {layout.obstacles.map(o => <g key={o.id}>{prism(o.x, o.y, o.x + o.w, o.y + o.h, 4, '#475569', { stroke: '#1e293b' })}</g>)}
 
+        {(mode === 'DESIGN' || mode === 'CONFIG') && layout.nodes.flatMap(n => clearancesOf(n).map((c, i) => {
+          const q = c.rect, pts = [proj(q.x, q.y), proj(q.x + q.w, q.y), proj(q.x + q.w, q.y + q.h), proj(q.x, q.y + q.h)]
+          return <polygon key={`cl${n.id}${i}`} points={poly(pts as [number, number][])} fill={CL_COLOR[c.kind]} fillOpacity={0.14} stroke={CL_COLOR[c.kind]} strokeWidth={0.06} strokeDasharray="0.4 0.25" style={{ pointerEvents: 'none' }} />
+        }))}
+        {mode === 'DESIGN' && rackArea && (() => { const q = rackArea, pts = [proj(q.x, q.y), proj(q.x + q.w, q.y), proj(q.x + q.w, q.y + q.h), proj(q.x, q.y + q.h)]; return <polygon points={poly(pts as [number, number][])} fill="#2563eb" fillOpacity={0.06} stroke="#2563eb" strokeWidth={0.12} strokeDasharray="0.8 0.4" style={{ pointerEvents: 'none' }} /> })()}
+        {areaPick?.map((p, i) => { const [px, py] = proj(p.x, p.y); return <circle key={`ap${i}`} cx={px} cy={py} r={0.5} fill="#2563eb" /> })}
         {sorted.map(n => {
-          const s = CATALOG[n.type], r = footprint(n)
+          const s = resolveSpec(n), r = footprint(n)
           const rt = eng?.rt.get(n.id)
           const sel = selected === n.id
           const bad = issueNodes.has(n.id) && mode === 'DESIGN'
@@ -256,9 +272,10 @@ export default function Canvas() {
                 </g>
               )}
               <text x={lx} y={ly} textAnchor="middle" dominantBaseline="middle" fontSize={Math.min(1.3, Math.max(0.7, Math.min(Math.min(r.w, r.h) / 4.2, (Math.max(r.w, r.h) - 0.6) / (s.short.length * 1.05))))} fill="#fff" fontWeight={700} style={{ pointerEvents: 'none', paintOrder: 'stroke', stroke: 'rgba(0,0,0,.35)', strokeWidth: 0.12 }}>{s.short}</text>
-              {showPorts && n.ports.map(p => {
+              {n.type === 'PALLET_RACK' && <RackLines n={n} proj={proj} z={s.z} k={vp.k} />}
+              {showPorts && portsOf(n).map(p => {
                 const w = portWorld(n, p), [px, py] = proj(w.x, w.y, 0.05)
-                return <circle key={p.portId} cx={px} cy={py} r={0.38} fill={p.direction === 'IN' ? '#22c55e' : '#f97316'} stroke="#fff" strokeWidth={0.1} style={{ pointerEvents: 'none' }} />
+                return <circle key={p.portId} cx={px} cy={py} r={0.38} fill={p.direction === 'IN' ? '#22c55e' : '#f97316'} stroke={p.carrier && p.carrier !== 'ANY' ? CARRIER_COLOR[p.carrier] : '#fff'} strokeWidth={p.carrier && p.carrier !== 'ANY' ? 0.18 : 0.1} style={{ pointerEvents: 'none' }}><title>{`${p.portId} ${p.direction} · ${p.carrier ?? 'ANY'}`}</title></circle>
               })}
               {bad && <text x={lx} y={ly - 1.4} textAnchor="middle" fontSize={0.9} fill="#b91c1c" fontWeight={700} style={{ pointerEvents: 'none' }}>⚠ 배치 오류</text>}
             </g>
@@ -267,7 +284,8 @@ export default function Canvas() {
         {/* 연결선 */}
         {layout.edges.map(e => {
           const a = layout.nodes.find(n => n.id === e.fromNode), b = layout.nodes.find(n => n.id === e.toNode); if (!a || !b) return null
-          const pa = a.ports.find(p => p.portId === e.fromPort)!, w = portWorld(a, pa), [px, py] = proj(w.x, w.y, 0.1)
+          const pa = portsOf(a).find(p => p.portId === e.fromPort); if (!pa) return null
+          const w = portWorld(a, pa), [px, py] = proj(w.x, w.y, 0.1)
           return <circle key={e.id} cx={px} cy={py} r={0.55} fill="none" stroke="#16a34a" strokeWidth={0.13} style={{ pointerEvents: 'none' }} />
         })}
         {tokens}
@@ -287,4 +305,25 @@ export default function Canvas() {
       </div>
     </div>
   )
+}
+
+const CL_COLOR: Record<string, string> = { WORKER: '#0284c7', MAINT: '#64748b', FORKLIFT: '#d97706', SAFETY: '#dc2626' }
+const CARRIER_COLOR: Record<string, string> = { TOTE: '#2563eb', CARTON: '#a16207', PALLET: '#7c2d12', POD: '#0d9488' }
+
+/** 팔레트랙 베이 구분선 (상면) */
+function RackLines({ n, proj, z, k }: { n: import('../types').EquipNode; proj: Proj; z: number; k: number }) {
+  const s = resolveSpec(n)
+  const bays = Math.round(n.parameters.bays as number), bw = n.parameters.bayWidthM as number
+  const lines: React.ReactElement[] = []
+  for (let i = 1; i < bays; i++) {
+    const a = rotLocal(n, i * bw, 0), b = rotLocal(n, i * bw, s.h)
+    const [x1, y1] = proj(n.x + a.x, n.y + a.y, z), [x2, y2] = proj(n.x + b.x, n.y + b.y, z)
+    lines.push(<line key={i} x1={x1} y1={y1} x2={x2} y2={y2} stroke="rgba(0,0,0,.35)" strokeWidth={1.2 / k} />)
+  }
+  if (n.parameters.backToBack) {
+    const a = rotLocal(n, 0, s.h / 2), b = rotLocal(n, s.w, s.h / 2)
+    const [x1, y1] = proj(n.x + a.x, n.y + a.y, z), [x2, y2] = proj(n.x + b.x, n.y + b.y, z)
+    lines.push(<line key="flue" x1={x1} y1={y1} x2={x2} y2={y2} stroke="rgba(0,0,0,.45)" strokeWidth={1.6 / k} />)
+  }
+  return <g style={{ pointerEvents: 'none' }}>{lines}</g>
 }

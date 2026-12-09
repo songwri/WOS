@@ -1,0 +1,60 @@
+[
+  {
+    "modelId": "vb.gtp-amr.pod", "class": "GTP_AMR", "vendor": "VB 로보틱스", "name": "VB 선반 운반형 AMR (Kiva형)", "virtual": true,
+    "description": "로봇이 선반(포드)을 들어 스테이션으로 운반. 포드당 히트 라인이 처리량을 좌우.",
+    "dxfAliases": ["VB-AMR-POD*", "KIVA*", "GTP_AMR*"],
+    "geometry": { "w": 20, "h": 14, "z": 2.2 },
+    "ports": [{ "portId": "p_out_1", "direction": "OUT", "offsetX": 20, "offsetY": 7, "carrier": "POD" }],
+    "clearances": [{ "kind": "SAFETY", "x": -0.8, "y": -0.8, "w": 20.8, "h": 0.8 }],
+    "params": { "robots": 24, "pods": 400, "podHitRate": 1.8, "maxSpeedMps": 1.6, "podLiftSec": 3.5 },
+    "provenance": { "source": "가상 데이터 (예시)", "confidence": "ASSUMED" }
+  },
+  {
+    "modelId": "vb.gtp-station.seated", "class": "GTP_STATION", "vendor": "VB 로보틱스", "name": "VB 좌식 GTP 스테이션 (포드 투입)", "virtual": true,
+    "description": "앉은 작업자 앞으로 포드가 도착, 표시등 지시 피킹 후 오더 토트로 출고.",
+    "dxfAliases": ["VB-GTP-ST*"],
+    "geometry": { "w": 4, "h": 3, "z": 1.2 },
+    "ports": [
+      { "portId": "p_in_1", "direction": "IN", "offsetX": 0, "offsetY": 1.5, "carrier": "POD" },
+      { "portId": "p_out_1", "direction": "OUT", "offsetX": 4, "offsetY": 1.5, "carrier": "TOTE" }
+    ],
+    "clearances": [{ "kind": "WORKER", "x": 0, "y": 3, "w": 4, "h": 1.4 }],
+    "workstation": { "posture": "SITTING", "workersPerStation": 1, "inductionSide": "FRONT", "workHeightM": 0.72 },
+    "process": [
+      { "step": "PICK", "label": "포드 피킹", "perLineSec": 4.5, "perUnitSec": 1.2 },
+      { "step": "CONFIRM", "label": "투입 확인", "fixedSec": 1.5 }
+    ],
+    "params": { "workers": 1, "secPerBox": 12, "workerLevel": "MID", "wipLimit": 8, "wCutoff": 0.4, "wSameSku": 0.3, "wBoxSpec": 0.3 },
+    "provenance": { "source": "가상 데이터 (예시)", "confidence": "ASSUMED" }
+  },
+  {
+    "modelId": "vb.das.96", "class": "DAS_WALL", "vendor": "VB 로보틱스", "name": "VB DAS 96셀 배치 월", "virtual": true,
+    "description": "작업 시작 시 동적 셀 할당, 16셀 단위 일괄 출고(Wall Batch). 셀 부족 시 대기.",
+    "dxfAliases": ["VB-DAS*", "DAS_96*"],
+    "geometry": { "w": 10, "h": 2.2, "z": 2.4 },
+    "ports": [
+      { "portId": "p_in_1", "direction": "IN", "offsetX": 0, "offsetY": 1.1, "carrier": "TOTE" },
+      { "portId": "p_out_1", "direction": "OUT", "offsetX": 10, "offsetY": 1.1, "carrier": "TOTE" }
+    ],
+    "clearances": [{ "kind": "WORKER", "x": 0, "y": 2.2, "w": 10, "h": 1.2 }],
+    "workstation": { "posture": "STANDING", "workersPerStation": 1, "inductionSide": "FRONT" },
+    "process": [
+      { "step": "SCAN", "label": "상품 스캔", "perUnitSec": 1.5 },
+      { "step": "PUT", "label": "셀 투입(스캔 확인)", "perUnitSec": 3.0 }
+    ],
+    "outputRule": { "kind": "DAS", "slotAssign": "DYNAMIC", "releaseMode": "WALL_BATCH", "batchSize": 16, "slotClearSec": 25, "overflow": "WAIT", "lightMode": "SCAN_ONLY" },
+    "params": { "workers": 3, "slots": 96, "workerLevel": "MID", "fatiguePct": 10, "wipLimit": 120 },
+    "provenance": { "source": "가상 데이터 (예시)", "confidence": "ASSUMED" }
+  },
+  {
+    "modelId": "vb.conveyor.belt-6m", "class": "CONVEYOR", "vendor": "VB 로보틱스", "name": "VB 박스 벨트 컨베이어 6m", "virtual": true,
+    "dxfAliases": ["VB-CONV-6*", "CONV_CTN_6*"],
+    "geometry": { "w": 6, "h": 1, "z": 0.8 },
+    "ports": [
+      { "portId": "p_in_1", "direction": "IN", "offsetX": 0, "offsetY": 0.5, "carrier": "CARTON" },
+      { "portId": "p_out_1", "direction": "OUT", "offsetX": 6, "offsetY": 0.5, "carrier": "CARTON" }
+    ],
+    "params": { "speedMps": 1.5, "maxCapacity": 10, "sleepTimeoutSec": 30 },
+    "provenance": { "source": "가상 데이터 (예시)", "confidence": "ASSUMED" }
+  }
+]

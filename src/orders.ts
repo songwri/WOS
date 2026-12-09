@@ -35,7 +35,7 @@ export const generateBatch = (cfg: BatchConfig, startIdx: number, seed = cfg.rou
       priority: urgent ? 'URGENT' : 'NORMAL',
       cutoffSec: urgent ? Math.round(horizon * (0.25 + rnd() * 0.25)) : Math.round(horizon * (0.7 + rnd() * 0.3)),
       orderType: lines > 1 ? 'MULTI_LINE' : 'SINGLE',
-      lines, skuClass: cls, skuKey: Math.floor(rnd() * (cls === 'A' ? 40 : cls === 'B' ? 150 : 400)),
+      lines, units: lines + Math.floor(rnd() * lines * 1.5), skuClass: cls, skuKey: Math.floor(rnd() * (cls === 'A' ? 40 : cls === 'B' ? 150 : 400)),
       boxType: Math.floor(rnd() * 4), irregular,
       volumeL: +(irregular ? 60 + rnd() * 80 : 3 + rnd() * 30 * lines ** 0.5).toFixed(1),
       weightKg: +(irregular ? 20 + rnd() * 30 : 0.5 + rnd() * 6 * lines ** 0.5).toFixed(1),
@@ -53,7 +53,7 @@ export const makeUrgent = (n: number, nowSec: number, startIdx: number, seed: nu
     const lines = rnd() < 0.5 ? 1 : 2 + Math.floor(rnd() * 3)
     return {
       orderId: `ORD-URG-${String(startIdx + i + 1).padStart(4, '0')}`, priority: 'URGENT' as const,
-      cutoffSec: nowSec + 20 * 60, orderType: lines > 1 ? 'MULTI_LINE' as const : 'SINGLE' as const, lines,
+      cutoffSec: nowSec + 20 * 60, orderType: lines > 1 ? 'MULTI_LINE' as const : 'SINGLE' as const, lines, units: lines + 1,
       skuClass: 'A' as const, skuKey: Math.floor(rnd() * 40), boxType: Math.floor(rnd() * 4), irregular: false,
       volumeL: 10, weightKg: 2, batchNo: 0, arriveSec: nowSec, status: 'WAITING' as const,
     }

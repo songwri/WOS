@@ -1,6 +1,7 @@
 import { AlertOctagon, Bell, Hammer, RotateCw, Trash2, Unplug, Wrench } from 'lucide-react'
 import { useState } from 'react'
-import { CATALOG } from '../catalog'
+import { modelsForClass, resolveSpec } from '../models/registry'
+import { ruleShort } from './LeftPanel'
 import { fmtClock } from '../orders'
 import { activeEngine, useWos } from '../store'
 import { Btn, Section, Slider } from './ui'
@@ -35,7 +36,7 @@ export default function Inspector() {
 function NodePanel() {
   const s = useWos()
   const node = s.layout.nodes.find(n => n.id === s.selected)!
-  const spec = CATALOG[node.type]
+  const spec = resolveSpec(node)
   const e = activeEngine()
   const rt = e?.rt.get(node.id)
   const groups = [...new Set(spec.schema.map(p => p.group))]
@@ -48,6 +49,7 @@ function NodePanel() {
         <div className="mt-0.5 font-mono text-[10px] text-slate-500">{node.id} · ({node.x.toFixed(1)}, {node.y.toFixed(1)}) · {node.rotation}°</div>
         {s.mode === 'DESIGN' && <div className="mt-2 flex gap-1.5"><Btn onClick={s.rotateSel}><RotateCw size={12} />회전 90°</Btn><Btn tone="danger" onClick={s.deleteSel}><Trash2 size={12} />삭제</Btn></div>}
       </div>
+      <ModelCard />
       {rt && (s.mode === 'LIVE' || s.mode === 'SIM') && (
         <Section title="실시간 상태 · PHM">
           <div className="mb-2 flex items-center gap-2">
@@ -62,6 +64,13 @@ function NodePanel() {
           </div>
           {node.type === 'SORTER' && <div className="mt-1.5 text-[11px] text-slate-300">재순환 {rt.recirc}회 · 리젝트 {rt.rejects}건 · 슈트 최대 {(rt.chutePeak * 100).toFixed(0)}%</div>}
           {node.type === 'PACKING' && <div className="mt-1.5 text-[11px] text-slate-300">포장재 잔량 {Math.max(0, rt.material).toFixed(0)}%</div>}
+          {node.type === 'DAS_WALL' && (
+            <div className="mt-1.5">
+              <div className="flex justify-between text-[11px] text-slate-300"><span>셀 점유</span><span className="font-mono">{rt.slotsUsed} / {node.parameters.slots as number} · 출고대기 {rt.held.length} · 우회 {rt.overflowRouted}</span></div>
+              <div className="mt-0.5 h-1.5 overflow-hidden rounded bg-slate-700"><div className="h-full bg-violet-500" style={{ width: `${Math.min(100, (rt.slotsUsed / (node.parameters.slots as number)) * 100)}%` }} /></div>
+            </div>)}
+          {node.type === 'DPS_ZONE' && <div className="mt-1.5 text-[11px] text-slate-300">평균 방문 존 {rt.procN ? (rt.zoneVisits / rt.procN).toFixed(2) : '-'} · 토트 분할 {rt.splits} · 넘침 예외 {rt.toteOverflows}</div>}
+          {rt.procN > 0 && <div className="mt-1 text-[11px] text-slate-400">평균 공정시간 {(rt.procSec / rt.procN).toFixed(1)}초/건</div>}
           {phm && (
             <div className="mt-3">
               <div className="mb-1 flex justify-between text-xs"><span>Health Score</span><span className="font-mono">{rt.h.score.toFixed(0)}</span></div>
@@ -155,5 +164,68 @@ function AlarmPanel() {
         ))}
       </ul>
     </div>
+  )
+}
+
+const POSTURE_KO: Record<string, string> = { STANDING: '입식 (서서)', SITTING: '좌식 (앉아서)', NONE: '무인' }
+const SIDE_KO: Record<string, string> = { FRONT: '정면', BACK: '후면', LEFT: '좌측', RIGHT: '우측' }
+const CONF_TONE: Record<string, string> = { DATASHEET: 'bg-emerald-800 text-emerald-100', FIELD_MEASURED: 'bg-sky-800 text-sky-100', ASSUMED: 'bg-amber-800 text-amber-100' }
+const CONF_KO: Record<string, string> = { DATASHEET: '데이터시트', FIELD_MEASURED: '현장 실측', ASSUMED: '가정값' }
+
+/** 제조사 모델 카드: 출처·자세·포트 운반체·공정 단계·출고 규칙 + 동일 클래스 모델 교체 */
+function ModelCard() {
+  const s = useWos()
+  void s.modelsVer
+  const node = s.layout.nodes.find(n => n.id === s.selected)!
+  const sp = resolveSpec(node), m = sp.model
+  const alts = modelsForClass(node.type)
+  const lines = 3, units = 5
+  const est = sp.process?.reduce((a, st) => a + (st.fixedSec ?? 0) + (st.perLineSec ?? 0) * lines + (st.perUnitSec ?? 0) * units, 0)
+  const r = sp.outputRule
+  return (
+    <Section title="제조사 모델">
+      <select value={m.modelId} disabled={alts.length < 2} onChange={e => s.swapModel(node.id, e.target.value)} className="mb-2 w-full rounded border border-slate-600 bg-slate-800 px-2 py-1.5 text-xs text-slate-100">
+        {alts.map(a => <option key={a.modelId} value={a.modelId}>{a.vendor} · {a.name}</option>)}
+      </select>
+      <div className="flex flex-wrap items-center gap-1 text-[10px]">
+        <span className="font-mono text-slate-400">{m.modelId} v{m.version}</span>
+        {m.virtual && <span className="rounded bg-amber-900/60 px-1 text-amber-200">가상 데이터</span>}
+        <span className={`rounded px-1 ${CONF_TONE[m.provenance.confidence]}`} title={m.provenance.note}>{CONF_KO[m.provenance.confidence]} · {m.provenance.source}</span>
+      </div>
+      {m.description && <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">{m.description}</p>}
+      <div className="mt-2 grid grid-cols-2 gap-1 text-[11px]">
+        <div className="rounded bg-slate-800 px-2 py-1">치수 <span className="font-mono">{sp.w.toFixed(1)}×{sp.h.toFixed(1)}×{sp.z.toFixed(1)}m</span></div>
+        <div className="rounded bg-slate-800 px-2 py-1">포트 <span className="font-mono">{sp.ports.map(p => `${p.direction === 'IN' ? '▶' : '◀'}${p.carrier ?? 'ANY'}`).join(' ') || '-'}</span></div>
+        {sp.workstation && <div className="rounded bg-slate-800 px-2 py-1">자세 <b>{POSTURE_KO[sp.workstation.posture]}</b></div>}
+        {sp.workstation && <div className="rounded bg-slate-800 px-2 py-1">투입면 {SIDE_KO[sp.workstation.inductionSide ?? 'FRONT']}{sp.workstation.workHeightM ? ` · ${sp.workstation.workHeightM}m` : ''}</div>}
+        {sp.clearances.length > 0 && <div className="col-span-2 rounded bg-slate-800 px-2 py-1">클리어런스 {sp.clearances.map(c => `${c.kind} ${c.w.toFixed(1)}×${c.h.toFixed(1)}m`).join(' · ')}</div>}
+      </div>
+      {sp.process && sp.process.length > 0 && (
+        <div className="mt-2">
+          <div className="mb-1 text-[11px] text-slate-400">공정 단계 (3라인·5개 오더 기준 약 {est?.toFixed(1)}초)</div>
+          <table className="w-full text-[10px]"><thead><tr className="text-slate-500"><th className="text-left font-normal">단계</th><th className="text-right font-normal">고정</th><th className="text-right font-normal">/라인</th><th className="text-right font-normal">/개</th><th className="text-right font-normal">CV</th></tr></thead>
+            <tbody>{sp.process.map(st => (
+              <tr key={st.step} className="border-t border-slate-800 text-slate-300"><td>{st.label ?? st.step}</td><td className="text-right font-mono">{st.fixedSec ?? 0}</td><td className="text-right font-mono">{st.perLineSec ?? 0}</td><td className="text-right font-mono">{st.perUnitSec ?? 0}</td><td className="text-right font-mono">{st.cv ?? 0.2}</td></tr>
+            ))}</tbody></table>
+          {sp.workstation?.posture === 'SITTING' && <p className="mt-1 text-[10px] text-sky-300">좌식 보정: 단위작업 +6%, 피로 누적 ×0.45</p>}
+          {sp.workstation?.posture === 'STANDING' && <p className="mt-1 text-[10px] text-amber-200">입식 보정: 피로 누적 ×1.0 (4시간 후 최대)</p>}
+        </div>
+      )}
+      {r && r.kind !== 'STANDARD' && (
+        <div className="mt-2 rounded border border-violet-700/60 bg-violet-950/40 p-2 text-[11px] text-violet-100">
+          <div className="mb-0.5 font-semibold">출고 규칙 · {ruleShort(r)}</div>
+          {r.kind === 'DAS' && <ul className="space-y-0.5 text-violet-200/90">
+            <li>셀 할당: {r.slotAssign === 'ORDER_FIXED' ? '오더 도착 시 셀 고정 예약' : '작업 시작 시 동적 할당'}</li>
+            <li>출고: {r.releaseMode === 'SLOT_COMPLETE' ? '셀 완료 즉시' : `${r.batchSize}셀 모아 일괄`} · 셀 비우기 {r.slotClearSec}초</li>
+            <li>셀 부족 시: {r.overflow === 'WAIT' ? '대기(상류 정지)' : r.overflow === 'NEXT_WALL' ? '다음 월로 우회' : '수작업 작업대로 우회'}</li>
+            <li>지시 방식: {r.lightMode === 'PUT_TO_LIGHT' ? '표시등(Put-to-Light)' : '스캔 확인(+12%)'}</li>
+          </ul>}
+          {r.kind === 'DPS' && <ul className="space-y-0.5 text-violet-200/90">
+            <li>존 이동: {r.zoneSkip ? '피킹 없는 존 건너뜀' : '모든 존 통과'} · 릴레이 {r.relaySec}초/존</li>
+            <li>토트 용량 {r.toteCapacityL}L 초과 시: {r.splitOnFull ? `토트 분할(+${r.splitPenaltySec}초)` : '예외 수작업 처리(+30초)'}</li>
+          </ul>}
+        </div>
+      )}
+    </Section>
   )
 }

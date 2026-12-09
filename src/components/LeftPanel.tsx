@@ -1,7 +1,9 @@
-import { AlertTriangle, ChevronRight, Image as ImageIcon, Ruler, Siren, Rocket, Trash2, Zap } from 'lucide-react'
+import { AlertTriangle, ChevronRight, Download, FileCode2, FilePlus2, Image as ImageIcon, Ruler, Siren, Rocket, Trash2, Zap } from 'lucide-react'
 import { useState } from 'react'
 import { CATALOG, EQUIP_ORDER } from '../catalog'
-import { parseDxf } from '../dxf'
+import { virtualDxfText } from '../dxfSample'
+import { listModels, loadErrors, modelTemplate, vendors } from '../models/registry'
+import type { OutputRule } from '../models/schema'
 import { fmtClock, fmtDur, profileSummary } from '../orders'
 import { activeEngine, useWos } from '../store'
 import { Btn, NumInput, Section } from './ui'
@@ -36,48 +38,24 @@ function Design() {
     }
     r.readAsDataURL(f)
   }
-  const onDxf = async (f: File) => {
-    try {
-      const d = parseDxf(await f.text())
-      s.applyDxf(d)
-      s.toastMsg(`DXF 파싱: 벽체 ${d.walls.length} · 기둥 ${d.pillars.length} · 문 ${d.doors.length} (${d.unit}) → ${d.widthMeters}×${d.heightMeters}m`)
-    } catch (e) { s.toastMsg('DXF 오류: ' + (e as Error).message) }
-  }
   const applyCalib = () => {
     if (!bg || s.calib.pts.length < 2) return
     const [a, b] = s.calib.pts
-    const worldD = Math.hypot(a.x - b.x, a.y - b.y)
-    const px = worldD / bg.metersPerPixel
+    const px = Math.hypot(a.x - b.x, a.y - b.y) / bg.metersPerPixel
     s.setBackground({ ...bg, metersPerPixel: dist / px })
     s.setCalib({ calibrating: 0, pts: [] })
     s.toastMsg(`축척 보정 완료: 1px = ${(dist / px).toFixed(4)}m`)
   }
   return (
     <>
-      <Section title="설비 라이브러리 (드래그 또는 클릭)">
-        <div className="grid grid-cols-2 gap-1.5">
-          {EQUIP_ORDER.map(t => {
-            const sp = CATALOG[t]
-            return (
-              <div key={t} draggable onDragStart={e => e.dataTransfer.setData('equip/type', t)}
-                onClick={() => s.addNode(t, s.layout.widthMeters / 2, s.layout.heightMeters / 2)}
-                className="cursor-grab rounded border border-slate-700 bg-slate-800 p-2 text-[11px] hover:border-sky-500 active:cursor-grabbing">
-                <div className="mb-1 h-1.5 rounded" style={{ background: sp.color }} />
-                <div className="font-semibold leading-tight">{sp.label}</div>
-                <div className="text-slate-400">{sp.w}×{sp.h}m · 포트 {sp.ports.length}</div>
-              </div>
-            )
-          })}
-        </div>
-        <p className="mt-2 text-[11px] leading-relaxed text-slate-400">설비를 다른 설비의 포트 근처(1.6m)로 옮기면 <span className="text-emerald-400">IN/OUT 포트가 자석처럼 결합</span>되고 라우팅 엣지·인터락이 자동 생성됩니다. 기둥 간섭·겹침·로봇 통로 폭 미달 시 배치가 차단됩니다.</p>
-      </Section>
-      <Section title="도면 배경 · 축척">
+      <Library />
+      <DxfSection />
+      <RackGen />
+      <Section title="도면 이미지 · 축척">
         <div className="flex flex-col gap-2">
           <label className="flex cursor-pointer items-center gap-2 rounded bg-slate-800 px-2 py-1.5 text-xs hover:bg-slate-700"><ImageIcon size={14} />PNG/JPG 도면 업로드
             <input type="file" accept="image/*" hidden onChange={e => { const f = e.target.files?.[0]; if (f) onImage(f); e.target.value = '' }} /></label>
-          <label className="flex cursor-pointer items-center gap-2 rounded bg-slate-800 px-2 py-1.5 text-xs hover:bg-slate-700"><Ruler size={14} />DXF 도면 파싱 (벽·기둥·문 레이어)
-            <input type="file" accept=".dxf" hidden onChange={e => { const f = e.target.files?.[0]; if (f) onDxf(f); e.target.value = '' }} /></label>
-          <p className="text-[10px] text-slate-500">PDF는 PNG로 변환 후 업로드하세요. DXF는 ASCII(LINE·LWPOLYLINE·CIRCLE), 밀리미터 도면은 자동 환산됩니다.</p>
+          <p className="text-[10px] text-slate-500">PDF는 PNG로 변환 후 업로드하세요.</p>
           {bg && (
             <div className="rounded bg-slate-800 p-2">
               <div className="mb-1 flex justify-between text-xs"><span>축척</span><span className="font-mono text-sky-300">{bg.metersPerPixel.toFixed(4)} m/px</span></div>
@@ -104,11 +82,184 @@ function Design() {
         </div>
       </Section>
       <Section title={`배치 검증 (${s.issues.length})`}>
-        {s.issues.length === 0 ? <div className="text-xs text-emerald-400">✔ 간섭·통로 위반 없음</div> : (
+        {s.issues.length === 0 ? <div className="text-xs text-emerald-400">✔ 간섭·통로·클리어런스 위반 없음</div> : (
           <ul className="space-y-1 text-[11px]">{s.issues.map(i => <li key={i.id} className="flex gap-1.5 text-red-300"><AlertTriangle size={12} className="mt-0.5 shrink-0" />{i.msg}</li>)}</ul>
         )}
       </Section>
     </>
+  )
+}
+
+const POSTURE: Record<string, string> = { STANDING: '입식', SITTING: '좌식', NONE: '' }
+const CONF: Record<string, string> = { DATASHEET: '데이터시트', FIELD_MEASURED: '현장 실측', ASSUMED: '가정값' }
+
+function Library() {
+  const s = useWos()
+  void s.modelsVer
+  const [vendor, setVendor] = useState('ALL')
+  const [q, setQ] = useState('')
+  const [open, setOpen] = useState<Record<string, boolean>>({ DAS_WALL: true, DPS_ZONE: true, GTP_STATION: true })
+  const [errs, setErrs] = useState<string[] | null>(null)
+  const all = listModels()
+  const shown = all.filter(m => (vendor === 'ALL' || m.vendor === vendor) && (!q || `${m.name} ${m.vendor} ${m.modelId}`.toLowerCase().includes(q.toLowerCase())))
+  const onModel = async (f: File) => {
+    try { const e = s.uploadModel(JSON.parse(await f.text())); setErrs(e); if (!e) s.toastMsg('모델 등록 완료 (스키마 검증 통과)') } catch (e) { setErrs([(e as Error).message]) }
+  }
+  const dlTemplate = () => {
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(modelTemplate(), null, 2)], { type: 'application/json' })); a.download = 'model-template.json'; a.click()
+  }
+  return (
+    <Section title={`설비 모델 라이브러리 (${all.length})`} right={<span className="normal-case tracking-normal text-slate-500">드래그·클릭</span>}>
+      <div className="mb-2 flex gap-1">
+        <select value={vendor} onChange={e => setVendor(e.target.value)} className="w-[46%] rounded border border-slate-600 bg-slate-800 px-1.5 py-1 text-xs">
+          <option value="ALL">전체 제조사</option>{vendors().map(v => <option key={v}>{v}</option>)}
+        </select>
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="검색" className="w-[54%] rounded border border-slate-600 bg-slate-800 px-1.5 py-1 text-xs" />
+      </div>
+      <div className="space-y-1">
+        {EQUIP_ORDER.map(t => {
+          const ms = shown.filter(m => m.class === t)
+          if (!ms.length) return null
+          const isOpen = open[t] ?? !!q
+          return (
+            <div key={t}>
+              <button onClick={() => setOpen({ ...open, [t]: !isOpen })} className="flex w-full items-center gap-1.5 rounded px-1 py-1 text-left text-xs font-semibold text-slate-200 hover:bg-slate-800">
+                <ChevronRight size={12} className={`transition ${isOpen ? 'rotate-90' : ''}`} /><span className="h-2 w-2 rounded-sm" style={{ background: CATALOG[t].color }} />{CATALOG[t].label}<span className="ml-auto text-[10px] font-normal text-slate-500">{ms.length}</span>
+              </button>
+              {isOpen && (
+                <div className="ml-3 space-y-1 py-1">
+                  {ms.map(m => {
+                    const ins = m.ports.filter(p => p.direction === 'IN').map(p => p.carrier), outs = m.ports.filter(p => p.direction === 'OUT').map(p => p.carrier)
+                    return (
+                      <div key={m.modelId} draggable onDragStart={e => e.dataTransfer.setData('equip/model', m.modelId)}
+                        onClick={() => s.addNode(m.modelId, s.layout.widthMeters / 2, s.layout.heightMeters / 2)} title={m.description}
+                        className="cursor-grab rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-[11px] hover:border-sky-500 active:cursor-grabbing">
+                        <div className="font-semibold leading-tight text-slate-100">{m.name}</div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-slate-400">
+                          <span>{m.vendor}</span>
+                          <span>· {m.class === 'PALLET_RACK' ? '파라메트릭' : `${m.geometry.w}×${m.geometry.h}m`}</span>
+                          {m.workstation && POSTURE[m.workstation.posture] && <span className="rounded bg-sky-900/70 px-1 text-sky-200">{POSTURE[m.workstation.posture]}</span>}
+                          {(ins.length > 0 || outs.length > 0) && <span className="rounded bg-slate-700 px-1">{ins.join('/') || '-'}→{outs.join('/') || '-'}</span>}
+                          {m.outputRule && m.outputRule.kind !== 'STANDARD' && <span className="rounded bg-violet-900/70 px-1 text-violet-200">{ruleShort(m.outputRule)}</span>}
+                          {m.virtual && <span className="rounded bg-amber-900/60 px-1 text-amber-200">가상</span>}
+                          <span className="text-slate-500">{CONF[m.provenance.confidence]}</span>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+      <div className="mt-2 flex gap-1">
+        <label className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded bg-slate-700 px-2 py-1.5 text-xs hover:bg-slate-600"><FilePlus2 size={13} />모델 JSON 등록
+          <input type="file" accept=".json" hidden onChange={e => { const f = e.target.files?.[0]; if (f) onModel(f); e.target.value = '' }} /></label>
+        <Btn tone="ghost" onClick={dlTemplate} title="모델 JSON 템플릿 다운로드"><Download size={13} />템플릿</Btn>
+      </div>
+      {errs && <ul className="mt-2 space-y-0.5 rounded border border-red-500/50 bg-red-950/40 p-2 text-[10px] text-red-200">{errs.map((e, i) => <li key={i}>{e}</li>)}</ul>}
+      {loadErrors.length > 0 && <div className="mt-2 text-[10px] text-red-300">내장 모델 로드 오류 {loadErrors.length}건</div>}
+    </Section>
+  )
+}
+export const ruleShort = (r: OutputRule) =>
+  r.kind === 'DAS' ? `${r.slotAssign === 'ORDER_FIXED' ? '셀고정' : '동적셀'}·${r.releaseMode === 'SLOT_COMPLETE' ? '즉시출고' : `일괄${r.batchSize}`}` :
+  r.kind === 'DPS' ? `${r.zoneSkip ? '존스킵' : '전존통과'}${r.splitOnFull ? '·분할' : ''}` : r.queue
+
+function DxfSection() {
+  const s = useWos()
+  void s.modelsVer
+  const rep = s.dxf?.report
+  const [pick, setPick] = useState<Record<string, string>>({})
+  const racks = listModels().filter(m => m.class === 'PALLET_RACK')
+  const download = () => {
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([s.dxf?.virtual || !s.dxf ? virtualDxfText() : s.dxf.text], { type: 'application/dxf' })); a.download = s.dxf?.virtual || !s.dxf ? 'virtual-center.dxf' : s.dxf.name; a.click()
+  }
+  const applyRule = (name: string) => {
+    const modelId = pick[name]; if (!modelId) return
+    s.setDxfOpt({ dxfRules: [...s.dxfRules.filter(r => r.pattern !== name), { pattern: name.replace(/^\[레이어\] EQ[-_]/i, ''), modelId }] })
+    setTimeout(() => s.reimportDxf(), 0)
+  }
+  return (
+    <Section title="DXF 도면 → 설비 자동 배치">
+      <div className="flex flex-col gap-1.5">
+        <Btn tone="primary" onClick={s.loadVirtualDxf}><FileCode2 size={13} />가상 DXF 센터 불러오기</Btn>
+        <div className="flex gap-1">
+          <label className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded bg-slate-700 px-2 py-1.5 text-xs hover:bg-slate-600"><Ruler size={13} />DXF 업로드
+            <input type="file" accept=".dxf" hidden onChange={async e => { const f = e.target.files?.[0]; if (f) s.importDxfText(await f.text(), f.name); e.target.value = '' }} /></label>
+          <Btn tone="ghost" onClick={download}><Download size={13} />DXF 받기</Btn>
+        </div>
+        <label className="text-[11px] text-slate-300">RACK_AREA 레이어 → 랙 모델
+          <select value={s.dxfRackModel} onChange={e => s.setDxfOpt({ dxfRackModel: e.target.value })} className="mt-0.5 w-full rounded border border-slate-600 bg-slate-800 px-1.5 py-1 text-xs">
+            {racks.map(m => <option key={m.modelId} value={m.modelId}>{m.name}</option>)}
+          </select>
+        </label>
+        <label className="flex items-center gap-1.5 text-[11px] text-slate-300"><input type="checkbox" checked={s.dxfKeepNodes} onChange={e => s.setDxfOpt({ dxfKeepNodes: e.target.checked })} />현재 배치된 설비 유지</label>
+        <p className="text-[10px] leading-relaxed text-slate-500">인식: 벽(WALL)·기둥(COL)·문(DOOR) 레이어, INSERT 블록(모델 별칭 → 블록명 규칙 → 키워드 순 매핑), EQ-&lt;별칭&gt; 레이어 사각형, RACK_AREA 영역. 단위는 $INSUNITS 기준.</p>
+      </div>
+      {rep && (
+        <div className="mt-2 rounded border border-slate-700 bg-slate-800/60 p-2 text-[11px]">
+          <div className="mb-1 font-semibold text-slate-200">{s.dxf?.name}</div>
+          <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-slate-300">
+            <span>단위</span><span className="text-right font-mono">{rep.unit}</span>
+            <span>블록 삽입</span><span className="text-right font-mono">{rep.inserts}</span>
+            <span>자동 배치</span><span className="text-right font-mono text-emerald-300">{rep.placed}</span>
+            <span className="pl-2 text-slate-500">별칭/규칙/키워드</span><span className="text-right font-mono text-slate-400">{rep.via.ALIAS}/{rep.via.RULE}/{rep.via.KEYWORD}</span>
+            <span>랙 생성</span><span className="text-right font-mono">{rep.rackNodes}열 · {rep.rackPositions.toLocaleString()}PLT</span>
+            <span>포트 연결 / 스냅 보정</span><span className="text-right font-mono">{rep.edges} / {rep.snapFixed}</span>
+            <span>검증 이슈</span><span className={`text-right font-mono ${rep.issues.length ? 'text-red-300' : 'text-emerald-300'}`}>{rep.issues.length}</span>
+          </div>
+          {rep.unmatched.length > 0 && (
+            <div className="mt-2 border-t border-slate-700 pt-2">
+              <div className="mb-1 text-amber-300">미매핑 블록 {rep.unmatched.length}종 → 모델 지정</div>
+              {rep.unmatched.map(u => (
+                <div key={u.name} className="mb-1 flex items-center gap-1">
+                  <span className="w-24 truncate font-mono text-[10px]" title={u.name}>{u.name}×{u.count}</span>
+                  <select value={pick[u.name] ?? ''} onChange={e => setPick({ ...pick, [u.name]: e.target.value })} className="min-w-0 flex-1 rounded border border-slate-600 bg-slate-900 px-1 py-0.5 text-[10px]">
+                    <option value="">모델 선택…</option>
+                    {listModels().map(m => <option key={m.modelId} value={m.modelId}>{m.name}</option>)}
+                  </select>
+                  <Btn tone="primary" className="!px-1.5 !py-0.5" disabled={!pick[u.name]} onClick={() => applyRule(u.name)}>적용</Btn>
+                </div>
+              ))}
+            </div>
+          )}
+          {s.dxfRules.length > 0 && <div className="mt-1 text-[10px] text-slate-400">사용자 매핑 규칙: {s.dxfRules.map(r => `${r.pattern}→${r.modelId}`).join(', ')}</div>}
+          {rep.warnings.length > 0 && <ul className="mt-1 text-[10px] text-amber-200">{rep.warnings.slice(0, 4).map((w, i) => <li key={i}>⚠ {w}</li>)}</ul>}
+        </div>
+      )}
+    </Section>
+  )
+}
+
+function RackGen() {
+  const s = useWos()
+  const racks = listModels().filter(m => m.class === 'PALLET_RACK')
+  const [model, setModel] = useState(racks[0]?.modelId ?? '')
+  const [aisle, setAisle] = useState(3.2)
+  const [msg, setMsg] = useState('')
+  const a = s.rackArea ?? { x: 0, y: 0, w: 20, h: 10 }
+  const set = (p: Partial<typeof a>) => s.setRackArea({ ...a, ...p })
+  return (
+    <Section title="팔레트랙 자동 생성 (파라메트릭)">
+      <select value={model} onChange={e => setModel(e.target.value)} className="mb-1.5 w-full rounded border border-slate-600 bg-slate-800 px-1.5 py-1 text-xs">
+        {racks.map(m => <option key={m.modelId} value={m.modelId}>{m.name}</option>)}
+      </select>
+      <div className="grid grid-cols-2 gap-1">
+        <NumInput label="X" value={a.x} step={0.5} onChange={v => set({ x: v })} /><NumInput label="Y" value={a.y} step={0.5} onChange={v => set({ y: v })} />
+        <NumInput label="폭" value={a.w} step={0.5} onChange={v => set({ w: v })} /><NumInput label="높이" value={a.h} step={0.5} onChange={v => set({ h: v })} />
+      </div>
+      <div className="mt-1"><NumInput label="지게차 통로(m)" value={aisle} min={1.8} max={5} step={0.1} onChange={setAisle} /></div>
+      <div className="mt-1.5 flex gap-1">
+        <Btn tone={s.areaPick ? 'primary' : 'default'} onClick={() => s.setAreaPick(s.areaPick ? null : [])}><Ruler size={12} />{s.areaPick ? `영역 ${s.areaPick.length + 1}번째 점 클릭…` : '캔버스에서 영역 지정'}</Btn>
+        <Btn tone="good" onClick={() => setMsg(s.genRacks(a, model, aisle))}>생성</Btn>
+      </div>
+      {msg && <div className="mt-1.5 text-[11px] text-slate-300">{msg}</div>}
+      <p className="mt-1 text-[10px] text-slate-500">영역을 가로 열로 채우고, 기둥·설비와 (통로 포함) 겹치는 구간은 분할합니다. 생성된 랙은 선택 후 베이·단 수를 바꾸면 형상이 즉시 갱신됩니다.</p>
+    </Section>
   )
 }
 
@@ -231,6 +382,18 @@ function Sim() {
                 </div>))}
             </div>
           </Section>
+          {r.rows.some(x => (x.das || x.dps) && x.done > 0) && (
+            <Section title="출고 규칙 지표 (DAS / DPS)">
+              <ul className="space-y-1.5 text-[11px] text-slate-300">
+                {r.rows.filter(x => (x.das || x.dps) && x.done > 0).map(x => (
+                  <li key={x.id}><div className="truncate font-semibold text-slate-200">{x.name}</div>
+                    {x.das && <div className="text-slate-400">셀 점유 평균 {(x.das.slotUtil * 100).toFixed(0)}% · 최대 {x.das.slotPeak}/{x.das.slots} · 일괄출고 {x.das.batches}회 · 오버플로 우회 {x.das.overflowRouted}건</div>}
+                    {x.dps && <div className="text-slate-400">평균 방문 존 {x.dps.avgZones.toFixed(2)} · 토트 분할 {x.dps.splits} · 넘침 예외 {x.dps.toteOverflows}</div>}
+                    <div className="text-slate-500">처리 {x.done}건 · 평균 공정 {x.avgProcSec.toFixed(1)}초 · 가동률 {(x.util * 100).toFixed(0)}%</div>
+                  </li>))}
+              </ul>
+            </Section>
+          )}
           <Section title="튜닝 제안">
             {r.advice.length === 0 ? <div className="text-xs text-emerald-400">현재 파라미터로 병목이 감지되지 않았습니다.</div> :
               <ul className="space-y-1.5 text-[11px] text-slate-300">{r.advice.map((a, i) => <li key={i} className="flex gap-1"><ChevronRight size={12} className="mt-0.5 shrink-0 text-sky-400" />{a}</li>)}</ul>}

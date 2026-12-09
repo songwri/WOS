@@ -1,11 +1,17 @@
 import { create } from 'zustand'
-import { CATALOG, DEFAULT_GLOBAL } from './catalog'
+import { DEFAULT_GLOBAL } from './catalog'
+import { parseDxf } from './dxf'
+import { dxfToLayout, type BlockRule, type ImportReport } from './dxfImport'
+import { applyVirtualOverrides, virtualDxfText } from './dxfSample'
 import { Engine } from './engine'
-import { deriveEdges, findSnap, isBlocked, makeNode, rotateNode, validateLayout, type Issue } from './geometry'
+import { deriveEdges, findSnap, isBlocked, makeFromModel, rotateNode, validateLayout, type Issue, type Rect } from './geometry'
+import { getModel, onRegistryChange, portsOf, registerModel, resolveSpec } from './models/registry'
 import { generateBatch, makeUrgent } from './orders'
+import { generateRacks } from './rackgen'
 import { buildSampleLayout } from './sample'
-import type { BatchConfig, EquipNode, EquipType, GlobalParams, Mode, Order, ViewMode, WarehouseLayout } from './types'
-import type { DxfResult } from './dxf'
+import type { BatchConfig, EquipNode, GlobalParams, Mode, Order, ViewMode, WarehouseLayout } from './types'
+
+export interface DxfState { name: string; text: string; virtual: boolean; report: ImportReport | null }
 
 export interface SimReport { report: ReturnType<Engine['report']>; at: number }
 type Pending = { calibrating: 0 | 1 | 2; pts: { x: number; y: number }[] }
@@ -26,12 +32,23 @@ interface State {
   accel: number; autoReroute: boolean
   simReport: SimReport | null; simProgress: number | null
   calib: Pending
+  modelsVer: number
+  rackArea: Rect | null; areaPick: { x: number; y: number }[] | null
+  dxf: DxfState | null; dxfRules: BlockRule[]; dxfRackModel: string; dxfKeepNodes: boolean
 
   setMode: (m: Mode) => void
   setView: (v: ViewMode) => void
   toastMsg: (m: string) => void
   select: (id: string | null) => void
-  addNode: (type: EquipType, x: number, y: number) => void
+  addNode: (modelId: string, x: number, y: number) => void
+  swapModel: (id: string, modelId: string) => void
+  genRacks: (area: Rect, modelId: string, aisleM?: number) => string
+  importDxfText: (text: string, name: string, virtual?: boolean) => void
+  loadVirtualDxf: () => void
+  reimportDxf: () => void
+  setDxfOpt: (p: Partial<Pick<State, 'dxfRules' | 'dxfRackModel' | 'dxfKeepNodes'>>) => void
+  uploadModel: (json: unknown) => string[] | null
+  loadSample: (kind: 'virtual' | 'basic') => void
   moveNode: (id: string, x: number, y: number, commit: boolean) => { snapped: boolean; blocked: Issue[] }
   placeRaw: (id: string, x: number, y: number) => void
   rotateSel: () => void
@@ -42,7 +59,6 @@ interface State {
   setLayoutProp: (p: Partial<WarehouseLayout>) => void
   loadLayout: (l: WarehouseLayout) => void
   resetSample: () => void
-  applyDxf: (d: DxfResult) => void
   setBackground: (b: WarehouseLayout['background']) => void
   toggle: (k: 'showHeat' | 'showNav' | 'showPorts' | 'showWarn') => void
   revalidate: () => void
@@ -63,12 +79,22 @@ interface State {
   setAccel: (a: number) => void
   setReroute: (b: boolean) => void
   setCalib: (c: Partial<Pending>) => void
+  setRackArea: (r: Rect | null) => void
+  setAreaPick: (p: { x: number; y: number }[] | null) => void
 }
 
 const refresh = (l: WarehouseLayout): WarehouseLayout => ({ ...l, edges: deriveEdges(l.nodes) })
 
+const virtualLayout = () => {
+  const text = virtualDxfText()
+  const r = dxfToLayout(parseDxf(text), { rackModelId: 'vc.rack.double-deep' })
+  return { layout: applyVirtualOverrides(r.layout), report: r.report, text }
+}
+
 export const useWos = create<State>((set, get) => {
-  const sample = buildSampleLayout()
+  const v0 = virtualLayout()
+  const sample = v0.layout
+  onRegistryChange(() => set({ modelsVer: get().modelsVer + 1, layout: { ...get().layout, nodes: [...get().layout.nodes] } }))
   const initOrders = generateBatch({ round: 1, count: 1500, urgentPct: 3, cutoffMin: 180 }, 0)
   return {
     mode: 'DESIGN', view: '2D',
@@ -78,6 +104,8 @@ export const useWos = create<State>((set, get) => {
     showHeat: false, showNav: false, showPorts: true, showWarn: true,
     live: null, sim: null, running: false, speed: 10, tick: 0, accel: 1, autoReroute: true,
     simReport: null, simProgress: null, calib: { calibrating: 0, pts: [] },
+    modelsVer: 0, rackArea: { x: 4, y: 54, w: 44, h: 9.6 }, areaPick: null,
+    dxf: { name: 'virtual-center.dxf (가상)', text: v0.text, virtual: true, report: v0.report }, dxfRules: [], dxfRackModel: 'vc.rack.double-deep', dxfKeepNodes: false,
 
     setMode: m => {
       set({ mode: m, running: false, selected: null })
@@ -91,10 +119,11 @@ export const useWos = create<State>((set, get) => {
     revalidate: () => {
       set({ issues: validateLayout(get().layout) })
     },
-    addNode: (type, x, y) => {
+    addNode: (modelId, x, y) => {
       const { layout } = get()
-      const s = CATALOG[type]
-      let node = makeNode(type, Math.round((x - s.w / 2) * 2) / 2, Math.round((y - s.h / 2) * 2) / 2, 0, undefined, undefined, layout.nodes)
+      let node = makeFromModel(modelId, 0, 0, 0, undefined, undefined, layout.nodes)
+      const s = resolveSpec(node)
+      node = { ...node, x: Math.round((x - s.w / 2) * 2) / 2, y: Math.round((y - s.h / 2) * 2) / 2 }
       const snap = findSnap(node, layout.nodes, layout.edges)
       if (snap) node = { ...node, x: node.x + snap.dx, y: node.y + snap.dy }
       const blocked = isBlocked(layout, node)
@@ -137,6 +166,54 @@ export const useWos = create<State>((set, get) => {
       set({ layout: refresh({ ...layout, nodes: layout.nodes.map(q => (q.id === selected ? cand : q)) }) })
       get().revalidate()
     },
+    swapModel: (id, modelId) => {
+      const { layout } = get()
+      const n = layout.nodes.find(q => q.id === id); const m = getModel(modelId)
+      if (!n || !m || m.class !== n.type) return
+      // 제조사 모델 교체: 모델 기본값으로 재설정하되 사용자가 바꾼 공통 파라미터(인원 등)는 유지
+      const prevModel = getModel(n.modelId)
+      const userOver = Object.fromEntries(Object.entries(n.parameters).filter(([k, v]) => prevModel && prevModel.params[k] !== undefined ? prevModel.params[k] !== v : false))
+      const cand: EquipNode = { ...n, modelId, parameters: { ...n.parameters, ...m.params, ...userOver } }
+      cand.ports = portsOf(cand).map(p => ({ ...p }))
+      const b = isBlocked(layout, cand)
+      set({ layout: refresh({ ...layout, nodes: layout.nodes.map(q => (q.id === id ? cand : q)) }), live: null, sim: null })
+      get().revalidate()
+      get().toastMsg(b.length ? `⚠ 모델 교체됨 — ${b[0].msg}` : `🔁 ${n.name} → ${m.vendor} ${m.name}`)
+    },
+    genRacks: (area, modelId, aisleM) => {
+      try {
+        const { layout } = get()
+        const r = generateRacks(layout, area, modelId, { aisleM, prefix: `rack_${Date.now() % 10000}` })
+        set({ layout: refresh({ ...layout, nodes: [...layout.nodes, ...r.nodes] }), live: null, sim: null })
+        get().revalidate()
+        return `랙 ${r.nodes.length}개 생성 · ${r.rows}열 · ${r.bays}베이 · 약 ${r.positions.toLocaleString()} 팔레트 위치${r.skipped ? ` · 기둥/설비 회피 구간 ${r.skipped}` : ''}`
+      } catch (e) { return '⛔ ' + (e as Error).message }
+    },
+    importDxfText: (text, name, virtual = false) => {
+      try {
+        const { dxfRules, dxfRackModel, dxfKeepNodes, layout } = get()
+        const d = parseDxf(text)
+        const r = dxfToLayout(d, { rules: dxfRules, rackModelId: dxfRackModel, keepNodes: dxfKeepNodes ? layout.nodes : [] })
+        const l = virtual ? applyVirtualOverrides(r.layout) : r.layout
+        set({ layout: l, dxf: { name, text, virtual, report: r.report }, selected: null, live: null, sim: null, simReport: null })
+        get().revalidate()
+        get().toastMsg(`DXF: 설비 ${r.report.placed}개 자동 배치 · 랙 ${r.report.rackNodes}열 · 미매핑 ${r.report.unmatched.length}종 (${r.report.unit})`)
+      } catch (e) { get().toastMsg('DXF 오류: ' + (e as Error).message) }
+    },
+    loadVirtualDxf: () => get().importDxfText(virtualDxfText(), 'virtual-center.dxf (가상)', true),
+    reimportDxf: () => { const d = get().dxf; if (d) get().importDxfText(d.text, d.name, d.virtual) },
+    setDxfOpt: p => set(p),
+    uploadModel: json => {
+      const arr = Array.isArray(json) ? json : [json]
+      const errs: string[] = []
+      for (const m of arr) { const r = registerModel(m); if (!r.ok) errs.push(...r.errors.map(e => `${(m as { modelId?: string })?.modelId ?? '?'} → ${e}`)) }
+      return errs.length ? errs : null
+    },
+    loadSample: kind => {
+      if (kind === 'virtual') { get().loadVirtualDxf(); return }
+      set({ layout: buildSampleLayout(), selected: null, live: null, sim: null, simReport: null, dxf: null })
+      get().revalidate()
+    },
     deleteSel: () => {
       const { layout, selected } = get(); if (!selected) return
       set({ layout: refresh({ ...layout, nodes: layout.nodes.filter(n => n.id !== selected) }), selected: null })
@@ -144,7 +221,13 @@ export const useWos = create<State>((set, get) => {
     },
     setParam: (id, key, v) => {
       const { layout } = get()
-      set({ layout: { ...layout, nodes: layout.nodes.map(n => (n.id === id ? { ...n, parameters: { ...n.parameters, [key]: v } } : n)) } })
+      const nodes = layout.nodes.map(n => (n.id === id ? { ...n, parameters: { ...n.parameters, [key]: v } } : n))
+      const n = nodes.find(q => q.id === id)
+      if (n?.type === 'PALLET_RACK') {           // 파라메트릭 형상 → 포트·엣지·검증 갱신
+        n.ports = portsOf(n).map(p => ({ ...p }))
+        set({ layout: refresh({ ...layout, nodes }) }); get().revalidate(); return
+      }
+      set({ layout: { ...layout, nodes } })
     },
     setAgvWeight: (id, key, v) => {
       const { layout } = get()
@@ -171,13 +254,7 @@ export const useWos = create<State>((set, get) => {
     },
     setLayoutProp: p => { set({ layout: { ...get().layout, ...p } }); get().revalidate() },
     loadLayout: l => { set({ layout: refresh(l), selected: null, live: null, sim: null }); get().revalidate() },
-    resetSample: () => { set({ layout: buildSampleLayout(), selected: null, live: null, sim: null, simReport: null }); get().revalidate() },
-    applyDxf: d => {
-      const { layout } = get()
-      const nodes = layout.nodes
-      set({ layout: refresh({ ...layout, walls: d.walls, obstacles: d.pillars, widthMeters: Math.max(20, d.widthMeters), heightMeters: Math.max(20, d.heightMeters), nodes, background: undefined }) })
-      get().revalidate()
-    },
+    resetSample: () => get().loadSample('virtual'),
     setBackground: b => set({ layout: { ...get().layout, background: b } }),
     toggle: k => set({ [k]: !get()[k] } as Partial<State>),
 
@@ -244,6 +321,15 @@ export const useWos = create<State>((set, get) => {
     setAccel: a => set({ accel: a }),
     setReroute: b => set({ autoReroute: b }),
     setCalib: c => set({ calib: { ...get().calib, ...c } }),
+    setRackArea: r => set({ rackArea: r }),
+    setAreaPick: p => {
+      if (p && p.length >= 2) {
+        const [a, b] = p
+        const r = { x: +Math.min(a.x, b.x).toFixed(1), y: +Math.min(a.y, b.y).toFixed(1), w: +Math.abs(a.x - b.x).toFixed(1), h: +Math.abs(a.y - b.y).toFixed(1) }
+        set({ areaPick: null, rackArea: r }); return
+      }
+      set({ areaPick: p })
+    },
   }
 })
 

@@ -1,4 +1,5 @@
 import type { Category, EquipType, GlobalParams, Params, Port } from './types'
+import type { ProcessStep, Workstation } from './models/schema'
 
 export interface ParamDef {
   key: string; label: string; group: string
@@ -14,6 +15,9 @@ export interface EquipSpec {
   ports: Port[]                              // 비회전 로컬 좌표
   params: Params
   schema: ParamDef[]
+  process?: ProcessStep[]                    // 클래스 기본 공정(모델이 덮어씀)
+  workstation?: Workstation
+  parametric?: boolean                       // 파라미터로 형상이 결정됨(팔레트랙)
 }
 
 const inP = (id: string, y: number): Port => ({ portId: id, direction: 'IN', offsetX: 0, offsetY: y })
@@ -96,6 +100,7 @@ export const CATALOG: Record<EquipType, EquipSpec> = {
   },
   GTP_STATION: {
     type: 'GTP_STATION', label: 'GTP 피킹 스테이션', short: 'GTP', category: 'PICK',
+    workstation: { posture: 'STANDING', workersPerStation: 1, inductionSide: 'FRONT' },
     w: 6, h: 5, z: 2, color: '#ec4899',
     ports: [inP('p_in_1', 2.5), outP('p_out_1', 6, 2.5)],
     params: { workers: 6, secPerBox: 18, workerLevel: 'MID', wipLimit: 40, wCutoff: 0.4, wSameSku: 0.3, wBoxSpec: 0.3 },
@@ -149,6 +154,81 @@ export const CATALOG: Record<EquipType, EquipSpec> = {
       { key: 'mixedAllowed', label: '혼적 허용', group: '적재', kind: 'toggle' },
     ],
   },
+  PALLET_RACK: {
+    type: 'PALLET_RACK', label: '팔레트랙 (파라메트릭)', short: '랙', category: 'STORAGE',
+    w: 27, h: 2.5, z: 7.5, color: '#a16207', parametric: true,
+    ports: [],
+    params: { bays: 10, bayWidthM: 2.7, depthM: 1.1, backToBack: true, levels: 5, levelHeightM: 1.5, aisleM: 3.2, forklifts: 2, forkSpeedMps: 2.2, liftSpeedMps: 0.4, handlingSec: 30 },
+    schema: [
+      { key: 'bays', label: '베이 수', group: '랙 형상', kind: 'slider', min: 1, max: 40, step: 1, unit: '베이' },
+      { key: 'bayWidthM', label: '베이 폭', group: '랙 형상', kind: 'slider', min: 1.8, max: 3.6, step: 0.1, unit: 'm' },
+      { key: 'depthM', label: '랙 깊이', group: '랙 형상', kind: 'slider', min: 0.8, max: 1.6, step: 0.05, unit: 'm' },
+      { key: 'backToBack', label: '복열(Back-to-Back)', group: '랙 형상', kind: 'toggle' },
+      { key: 'levels', label: '단 수', group: '랙 형상', kind: 'slider', min: 1, max: 10, step: 1, unit: '단' },
+      { key: 'levelHeightM', label: '단 높이', group: '랙 형상', kind: 'slider', min: 0.8, max: 2.5, step: 0.1, unit: 'm' },
+      { key: 'aisleM', label: '지게차 통로 폭', group: '랙 형상', kind: 'slider', min: 1.8, max: 5, step: 0.1, unit: 'm', help: '정면 FORKLIFT 클리어런스로 검증' },
+      { key: 'forklifts', label: '지게차/오더피커 대수', group: '운영', kind: 'slider', min: 1, max: 10, step: 1, unit: '대' },
+      { key: 'forkSpeedMps', label: '주행 속도', group: '운영', kind: 'slider', min: 0.8, max: 4, step: 0.1, unit: 'm/s' },
+      { key: 'liftSpeedMps', label: '리프트 속도', group: '운영', kind: 'slider', min: 0.1, max: 1, step: 0.05, unit: 'm/s' },
+      { key: 'handlingSec', label: '하역 처리 시간', group: '운영', kind: 'slider', min: 5, max: 120, step: 5, unit: '초' },
+    ],
+  },
+  WORKBENCH: {
+    type: 'WORKBENCH', label: '작업대 (검수/합포)', short: '작업대', category: 'PICK',
+    w: 3, h: 1.5, z: 0.9, color: '#0ea5e9',
+    ports: [{ portId: 'p_in_1', direction: 'IN', offsetX: 0, offsetY: 0.75 }, { portId: 'p_out_1', direction: 'OUT', offsetX: 3, offsetY: 0.75 }],
+    params: { workers: 2, workerLevel: 'MID', fatiguePct: 12, wipLimit: 20 },
+    schema: [
+      { key: 'workers', label: '작업 위치(인원) 수', group: '인력', kind: 'slider', min: 1, max: 12, step: 1, unit: '명', help: '노드 1개를 동일 작업대 N면의 뱅크로 취급' },
+      { key: 'workerLevel', label: '숙련도 등급', group: '인력', kind: 'select', options: LEVELS },
+      { key: 'fatiguePct', label: '피로도 보정(4h)', group: '인력', kind: 'slider', min: 0, max: 40, step: 1, unit: '%' },
+      { key: 'wipLimit', label: '최대 재공', group: '제한', kind: 'slider', min: 2, max: 80, step: 1, unit: '건' },
+    ],
+    process: [{ step: 'SCAN', label: '스캔', fixedSec: 3 }, { step: 'CHECK', label: '검수', perUnitSec: 2.5 }, { step: 'HANDOVER', label: '인계', fixedSec: 4 }],
+    workstation: { posture: 'STANDING', workersPerStation: 1, inductionSide: 'FRONT' },
+  },
+  DPS_ZONE: {
+    type: 'DPS_ZONE', label: 'DPS 피킹 존 (릴레이)', short: 'DPS', category: 'PICK',
+    w: 12, h: 3, z: 2, color: '#e11d48',
+    ports: [{ portId: 'p_in_1', direction: 'IN', offsetX: 0, offsetY: 1.5 }, { portId: 'p_out_1', direction: 'OUT', offsetX: 12, offsetY: 1.5 }],
+    params: { zones: 4, workerLevel: 'MID', fatiguePct: 10, wipLimit: 30 },
+    schema: [
+      { key: 'zones', label: '존(작업자) 수', group: '구성', kind: 'slider', min: 1, max: 12, step: 1, unit: '존' },
+      { key: 'workerLevel', label: '숙련도 등급', group: '인력', kind: 'select', options: LEVELS },
+      { key: 'fatiguePct', label: '피로도 보정(4h)', group: '인력', kind: 'slider', min: 0, max: 40, step: 1, unit: '%' },
+      { key: 'wipLimit', label: '최대 재공', group: '제한', kind: 'slider', min: 5, max: 120, step: 1, unit: '토트' },
+    ],
+    process: [{ step: 'LIGHT_PICK', label: '표시기 피킹', perLineSec: 6, perUnitSec: 1.2 }, { step: 'CONFIRM', label: '완료 버튼', fixedSec: 1 }],
+    workstation: { posture: 'STANDING', workersPerStation: 1, inductionSide: 'FRONT' },
+  },
+  DAS_WALL: {
+    type: 'DAS_WALL', label: 'DAS 분배 월 (Put Wall)', short: 'DAS', category: 'SORT',
+    w: 6, h: 2, z: 2.2, color: '#7c3aed',
+    ports: [{ portId: 'p_in_1', direction: 'IN', offsetX: 0, offsetY: 1 }, { portId: 'p_out_1', direction: 'OUT', offsetX: 6, offsetY: 1 }],
+    params: { workers: 2, slots: 48, workerLevel: 'MID', fatiguePct: 10, wipLimit: 60 },
+    schema: [
+      { key: 'workers', label: '투입 인원', group: '인력', kind: 'slider', min: 1, max: 8, step: 1, unit: '명' },
+      { key: 'slots', label: '슬롯(오더 셀) 수', group: '구성', kind: 'slider', min: 8, max: 200, step: 4, unit: '셀' },
+      { key: 'workerLevel', label: '숙련도 등급', group: '인력', kind: 'select', options: LEVELS },
+      { key: 'fatiguePct', label: '피로도 보정(4h)', group: '인력', kind: 'slider', min: 0, max: 40, step: 1, unit: '%' },
+      { key: 'wipLimit', label: '최대 재공', group: '제한', kind: 'slider', min: 5, max: 200, step: 1, unit: '건' },
+    ],
+    process: [{ step: 'SCAN', label: '상품 스캔', perUnitSec: 1.5 }, { step: 'PUT', label: '셀 투입(표시등)', perUnitSec: 2.5 }],
+    workstation: { posture: 'STANDING', workersPerStation: 1, inductionSide: 'FRONT' },
+  },
+  GTP_AMR: {
+    type: 'GTP_AMR', label: 'GTP AMR (선반 운반형)', short: 'GTP-AMR', category: 'STORAGE',
+    w: 16, h: 12, z: 2.2, color: '#0d9488',
+    ports: [{ portId: 'p_out_1', direction: 'OUT', offsetX: 16, offsetY: 6 }],
+    params: { robots: 20, pods: 300, podHitRate: 1.6, maxSpeedMps: 1.5, podLiftSec: 4 },
+    schema: [
+      { key: 'robots', label: '로봇 대수', group: '플릿', kind: 'slider', min: 1, max: 80, step: 1, unit: '대' },
+      { key: 'pods', label: '선반(포드) 수', group: '보관', kind: 'slider', min: 20, max: 1500, step: 10, unit: '개' },
+      { key: 'podHitRate', label: '포드당 히트 라인', group: '보관', kind: 'slider', min: 1, max: 5, step: 0.1, help: '한 번 가져온 선반에서 처리되는 평균 라인 수 (슬로팅 품질)' },
+      { key: 'maxSpeedMps', label: '최대 속도', group: '플릿', kind: 'slider', min: 0.5, max: 3, step: 0.1, unit: 'm/s' },
+      { key: 'podLiftSec', label: '선반 리프트 시간', group: '플릿', kind: 'slider', min: 1, max: 15, step: 0.5, unit: '초' },
+    ],
+  },
   CHARGER: {
     type: 'CHARGER', label: '로봇 충전소', short: '충전소', category: 'AUX',
     w: 4, h: 3, z: 0.5, color: '#22c55e',
@@ -158,7 +238,7 @@ export const CATALOG: Record<EquipType, EquipSpec> = {
   },
 }
 
-export const EQUIP_ORDER: EquipType[] = ['ASRS_SHUTTLE', 'MANUAL_ZONE', 'AGV_FLEET', 'CHARGER', 'CONVEYOR', 'SORTER', 'GTP_STATION', 'QPS_ZONE', 'PACKING', 'PALLETIZER']
+export const EQUIP_ORDER: EquipType[] = ['PALLET_RACK', 'ASRS_SHUTTLE', 'GTP_AMR', 'MANUAL_ZONE', 'AGV_FLEET', 'CHARGER', 'CONVEYOR', 'SORTER', 'GTP_STATION', 'QPS_ZONE', 'DPS_ZONE', 'DAS_WALL', 'WORKBENCH', 'PACKING', 'PALLETIZER']
 
 export const DEFAULT_GLOBAL: GlobalParams = {
   autoZoneRatioPct: 75, manualZoneRatioPct: 25, subWaveSize: 500, nextWaveReleasePct: 80,
@@ -171,4 +251,6 @@ export const HEALTH_BASE: Record<EquipType, { vib: number; cur: number; temp: nu
   SORTER: { vib: 2.6, cur: 18, temp: 48 }, GTP_STATION: { vib: 1.2, cur: 5, temp: 35 },
   QPS_ZONE: { vib: 0.8, cur: 3, temp: 30 }, PACKING: { vib: 1.8, cur: 8, temp: 40 },
   PALLETIZER: { vib: 2.4, cur: 22, temp: 50 }, CHARGER: { vib: 0, cur: 3, temp: 30 },
+  PALLET_RACK: { vib: 0, cur: 0, temp: 25 }, WORKBENCH: { vib: 0.4, cur: 1, temp: 28 }, DPS_ZONE: { vib: 0.6, cur: 2, temp: 30 },
+  DAS_WALL: { vib: 0.5, cur: 2, temp: 30 }, GTP_AMR: { vib: 1.5, cur: 10, temp: 38 },
 }

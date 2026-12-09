@@ -1,12 +1,16 @@
-import { deriveEdges, makeNode, portWorld, resetIdSeq } from './geometry'
+import { deriveEdges, makeFromModel, makeNode, portWorld, resetIdSeq } from './geometry'
+import { genericId } from './models/registry'
 import type { EquipNode, EquipType, Rotation, WarehouseLayout } from './types'
 
-/** 기존 노드의 OUT 포트에 새 노드의 IN 포트가 정확히 일치하도록 배치(자석 결합) */
-const attach = (nodes: EquipNode[], id: string, type: EquipType, from: EquipNode, fromPort: string, toPort: string, rot: Rotation = 0, name?: string) => {
-  const fp = from.ports.find(p => p.portId === fromPort)!
+/** 기존 노드의 OUT 포트에 새 노드의 IN 포트가 정확히 일치하도록 배치(자석 결합). typeOrModel: 클래스 또는 모델 ID */
+export const attach = (nodes: EquipNode[], id: string, typeOrModel: EquipType | string, from: EquipNode, fromPort: string, toPort: string, rot: Rotation = 0, name?: string, overrides: Record<string, number | string | boolean> = {}) => {
+  const fp = from.ports.find(p => p.portId === fromPort)
+  if (!fp) throw new Error(`${from.id}에 포트 ${fromPort} 없음`)
   const w = portWorld(from, fp)
-  const tmp = makeNode(type, 0, 0, rot, id, name)
-  const tp = tmp.ports.find(p => p.portId === toPort)!
+  const modelId = typeOrModel.includes('.') ? typeOrModel : genericId(typeOrModel as EquipType)
+  const tmp = makeFromModel(modelId, 0, 0, rot, id, name, nodes, overrides)
+  const tp = tmp.ports.find(p => p.portId === toPort)
+  if (!tp) throw new Error(`${modelId}에 포트 ${toPort} 없음`)
   const o = portWorld(tmp, tp)
   tmp.x = +(w.x - o.x).toFixed(3); tmp.y = +(w.y - o.y).toFixed(3)
   nodes.push(tmp)

@@ -1,5 +1,6 @@
 import { CATALOG, HEALTH_BASE, levelFactor } from './catalog'
 import { footprint } from './geometry'
+import { resolveSpec } from './models/registry'
 import { levelOrders, mulberry32 } from './orders'
 import type { Alarm, EquipNode, GlobalParams, HealthLevel, Order, WarehouseLayout } from './types'
 
@@ -7,6 +8,7 @@ export interface Task {
   id: number; order: Order; urgent: boolean; loops: number; wave: number
   extra: number            // 선점 복귀 페널티(초)
   prefetched: boolean; enteredAt: number; exception: boolean
+  slot?: boolean           // DAS 셀 점유 중
 }
 interface Serving { task: Task; start: number; finish: number; blocked: boolean }
 interface Transit { task: Task; from: string; to: string; depart: number; arrive: number; loop?: boolean }
@@ -23,6 +25,9 @@ export interface RT {
   emaUtil: number; emaQ: number; peakQ: number; qInt: number; sleepSec: number; idleFor: number
   sleeping: boolean; lastSku: number; material: number; stoppedUntil: number; palletBoxes: number
   recirc: number; rejects: number; chutePeak: number
+  // DAS: 셀(슬롯) 점유·일괄 출고 대기 / DPS: 분할·넘침
+  slotsUsed: number; slotReleases: number[]; held: Task[]; heldSince: number; slotInt: number; slotPeak: number; batches: number; overflowRouted: number
+  splits: number; toteOverflows: number; zoneVisits: number; procSec: number; procN: number
   h: Health
 }
 export interface Sample { t: number; progress: number; uph: number; wip: number; auto: number; manual: number; sorter: number; transport: number }
@@ -112,6 +117,7 @@ export class Engine {
     const rt: RT = {
       id: n.id, type: n.type, queue: [], serving: [], busySec: 0, blockedSec: 0, done: 0, emaUtil: 0, emaQ: 0, peakQ: 0, qInt: 0,
       sleepSec: 0, idleFor: 0, sleeping: false, lastSku: -1, material: 100, stoppedUntil: 0, palletBoxes: 0, recirc: 0, rejects: 0, chutePeak: 0, h,
+      slotsUsed: 0, slotReleases: [], held: [], heldSince: 0, slotInt: 0, slotPeak: 0, batches: 0, overflowRouted: 0, splits: 0, toteOverflows: 0, zoneVisits: 0, procSec: 0, procN: 0,
     }
     this.updateHealth(n, rt, 0, true)
     return rt
@@ -145,15 +151,88 @@ export class Engine {
       case 'GTP_STATION': case 'QPS_ZONE': return Math.max(1, Math.floor(this.num(n, 'workers', 4)))
       case 'PACKING': return Math.max(1, Math.floor(this.num(n, 'lanes', 2)))
       case 'PALLETIZER': return 1
+      case 'PALLET_RACK': return Math.max(1, Math.floor(this.num(n, 'forklifts', 2)))
+      case 'WORKBENCH': case 'DAS_WALL': return Math.max(1, Math.floor(this.num(n, 'workers', 1)))
+      case 'DPS_ZONE': return Math.max(1, Math.floor(this.num(n, 'zones', 4)))
+      case 'GTP_AMR': return Math.max(1, Math.floor(this.num(n, 'robots', 10) * 0.88))   // 충전·대기 손실 12%
       default: return 0
     }
   }
   private reserved(n: EquipNode, srv: number) {
-    if (!['SORTER', 'PACKING', 'GTP_STATION', 'QPS_ZONE'].includes(n.type)) return 0
+    if (!['SORTER', 'PACKING', 'GTP_STATION', 'QPS_ZONE', 'DAS_WALL', 'WORKBENCH'].includes(n.type)) return 0
     return Math.min(srv - 1, Math.round((srv * this.gp.urgentBufferPct) / 100))
   }
 
+  /** 로그정규 변동 (평균 1) */
+  private noise(cv: number) {
+    if (cv <= 0) return 1
+    const sg = Math.sqrt(Math.log(1 + cv * cv)), mu = -sg * sg / 2
+    const z = Math.sqrt(-2 * Math.log(Math.max(1e-9, this.rnd()))) * Math.cos(2 * Math.PI * this.rnd())
+    return Math.exp(mu + sg * z)
+  }
+  units(t: Task) { return t.order.units ?? Math.max(t.order.lines, Math.round(t.order.lines * 1.6)) }
+  /** 제조사 모델의 공정 단계 × 작업 자세 × 숙련도 × 피로도 */
+  processTime(n: EquipNode, t: Task): number | null {
+    const sp = resolveSpec(n)
+    if (!sp.process?.length) return null
+    const lines = t.order.lines, units = this.units(t)
+    let base = 0
+    for (const st of sp.process) base += ((st.fixedSec ?? 0) + (st.perLineSec ?? 0) * lines + (st.perUnitSec ?? 0) * units) * this.noise(st.cv ?? 0.2)
+    const posture = sp.workstation?.posture ?? 'NONE'
+    const postureF = posture === 'SITTING' ? 1.06 : 1                    // 좌식: 리치 제한으로 단위작업 +6%
+    const fatigueW = posture === 'SITTING' ? 0.45 : posture === 'STANDING' ? 1 : 0.6   // 입식이 피로 누적 큼
+    const fatigue = 1 + (this.num(n, 'fatiguePct', 10) / 100) * fatigueW * Math.min(1, this.t / 14400)
+    return (base * postureF * fatigue) / levelFactor(n.parameters.workerLevel)
+  }
+  dasRule(n: EquipNode) { const r = resolveSpec(n).outputRule; return r?.kind === 'DAS' ? r : null }
+  dpsRule(n: EquipNode) { const r = resolveSpec(n).outputRule; return r?.kind === 'DPS' ? r : null }
+
   svcTime(n: EquipNode, rt: RT, t: Task): number {
+    const s0 = this.svcCore(n, rt, t)
+    rt.procSec += s0; rt.procN++
+    return Math.max(0.5, s0 + t.extra)
+  }
+  private svcCore(n: EquipNode, rt: RT, t: Task): number {
+    const proc = this.processTime(n, t)
+    switch (n.type) {
+      case 'WORKBENCH': return proc ?? 30
+      case 'DAS_WALL': {
+        const r = this.dasRule(n)
+        return (proc ?? 3 * this.units(t)) * (r?.lightMode === 'SCAN_ONLY' ? 1.12 : 1)
+      }
+      case 'DPS_ZONE': {
+        const r = this.dpsRule(n), zones = Math.max(1, Math.round(this.num(n, 'zones', 4)))
+        // 존 스킵: 라인이 걸친 존만 방문 (기대 방문 존 수)
+        const visited = r?.zoneSkip === false ? zones : zones * (1 - Math.pow(1 - 1 / zones, t.order.lines))
+        rt.zoneVisits += visited
+        let s = (proc ?? 6 * t.order.lines) + visited * (r?.relaySec ?? 4)
+        const cap = r?.toteCapacityL ?? 40
+        if (t.order.volumeL > cap) {
+          if (r?.splitOnFull) { s += r.splitPenaltySec; rt.splits++ }
+          else { s += 30; rt.toteOverflows++ }                  // 분할 규칙 없음 → 수작업 예외 처리
+        }
+        return s
+      }
+      case 'PALLET_RACK': {
+        const sp = resolveSpec(n)
+        const travel = ((sp.w / 2 + this.num(n, 'aisleM', 3)) / this.num(n, 'forkSpeedMps', 2)) * 2
+        const lift = ((sp.z / 2) / this.num(n, 'liftSpeedMps', 0.4)) * 2
+        return (travel + lift + this.num(n, 'handlingSec', 30)) * Math.sqrt(t.order.lines) * this.noise(0.2)
+      }
+      case 'GTP_AMR': {
+        const sp = resolveSpec(n)
+        const trips = Math.max(1, t.order.lines / this.num(n, 'podHitRate', 1.6))
+        const leg = (Math.sqrt(sp.w * sp.h) * 0.9) / this.num(n, 'maxSpeedMps', 1.5)
+        return trips * (leg * 2 + this.num(n, 'podLiftSec', 4) * 2) * this.noise(0.15)
+      }
+    }
+    if ((n.type === 'GTP_STATION' || n.type === 'QPS_ZONE') && proc !== null) {
+      const wS = this.num(n, 'wSameSku', 0.3), tot = (this.num(n, 'wCutoff', 0.3) + wS + this.num(n, 'wBoxSpec', 0.3)) || 1
+      return proc * (1 - 0.2 * (wS / tot) * (t.order.skuKey === rt.lastSku ? 1 : 0))
+    }
+    return this.svcLegacy(n, rt, t)
+  }
+  private svcLegacy(n: EquipNode, rt: RT, t: Task): number {
     const lineF = Math.pow(t.order.lines, n.type === 'MANUAL_ZONE' ? 0.85 : 0.65)
     let s = 1
     switch (n.type) {
@@ -190,7 +269,7 @@ export class Engine {
         break
       }
     }
-    return Math.max(0.5, s + t.extra)
+    return s
   }
 
   // ───────── 큐/라우팅
@@ -206,6 +285,8 @@ export class Engine {
   }
   private accepting(n: EquipNode, rt: RT, t: Task) {
     if (!this.healthy(rt)) return false
+    const das = n.type === 'DAS_WALL' ? this.dasRule(n) : null
+    if (das?.slotAssign === 'ORDER_FIXED' && rt.slotsUsed >= this.num(n, 'slots', 48)) return false   // 셀 고정 예약: 빈 셀 없으면 수락 불가
     if (t.urgent) return true
     return this.wip(rt) < this.limit(n)
   }
@@ -214,6 +295,7 @@ export class Engine {
     const n = this.nodeMap.get(id), rt = this.rt.get(id)
     if (!n || !rt) return
     t.enteredAt = this.t
+    if (n.type === 'DAS_WALL' && this.dasRule(n)?.slotAssign === 'ORDER_FIXED') { rt.slotsUsed++; t.slot = true }
     if (rt.sleeping) { rt.sleeping = false }
     rt.idleFor = 0
     if (t.urgent) {
@@ -238,14 +320,15 @@ export class Engine {
   }
 
   private alternatives(from: EquipNode, avoid?: string): EquipNode[] {
-    const cat = CATALOG[from.type].category
+    const cat = resolveSpec(from).category
     const cands = this.layout.nodes.filter(n => n.id !== from.id && n.id !== avoid && this.healthy(this.rt.get(n.id)!))
     const same = cands.filter(n => n.type === from.type)
     let list = same
     if (!list.length) {
       if (cat === 'STORAGE') list = cands.filter(n => n.type === 'MANUAL_ZONE')
-      else if (cat === 'PICK') list = cands.filter(n => CATALOG[n.type].category === 'PICK' || n.type === 'MANUAL_ZONE')
+      else if (cat === 'PICK') list = cands.filter(n => resolveSpec(n).category === 'PICK' || n.type === 'MANUAL_ZONE')
       else if (cat === 'PACK') list = cands.filter(n => n.type === 'PACKING')
+      else if (from.type === 'DAS_WALL') list = cands.filter(n => n.type === 'WORKBENCH' || n.type === 'MANUAL_ZONE')
     }
     return list.sort((a, b) => this.load(a, this.rt.get(a.id)!) - this.load(b, this.rt.get(b.id)!))
   }
@@ -279,6 +362,18 @@ export class Engine {
       const pick = ok.sort((a, b) => this.load(a, this.rt.get(a.id)!) * (0.4 + wWait) - this.load(b, this.rt.get(b.id)!) * (0.4 + wWait))[0]
       return { k: 'to', id: pick.id }
     }
+    // DAS 셀 부족 → 모델의 오버플로 규칙 (WAIT / NEXT_WALL / MANUAL)
+    const das = targets.find(x => x.type === 'DAS_WALL' && this.healthy(this.rt.get(x.id)!))
+    if (das) {
+      const rule = this.dasRule(das)
+      if (rule && rule.overflow !== 'WAIT') {
+        const cand = rule.overflow === 'NEXT_WALL'
+          ? this.layout.nodes.filter(x => x.type === 'DAS_WALL' && x.id !== das.id && (this.outs.get(x.id)?.length ?? 0) > 0)   // 하류 출구가 있는 월만
+          : this.layout.nodes.filter(x => x.type === 'WORKBENCH' || x.type === 'MANUAL_ZONE')
+        const alt = cand.filter(x => this.accepting(x, this.rt.get(x.id)!, t)).sort((a, b) => this.load(a, this.rt.get(a.id)!) - this.load(b, this.rt.get(b.id)!))[0]
+        if (alt) { this.rt.get(das.id)!.overflowRouted++; return { k: 'to', id: alt.id } }
+      }
+    }
     // 하류 전체 고장 → 우회(Reroute)
     if (this.autoReroute && targets.every(x => !this.healthy(this.rt.get(x.id)!))) {
       const alt = this.alternatives(targets[0], n.id).find(a => this.accepting(a, this.rt.get(a.id)!, t))
@@ -290,14 +385,19 @@ export class Engine {
   // ───────── 오더 투입(전역 배분)
   private assignEntry(t: Task): string | null {
     const rtOf = (n: EquipNode) => this.rt.get(n.id)!
-    const autos = this.layout.nodes.filter(n => n.type === 'ASRS_SHUTTLE' && this.healthy(rtOf(n)))
-    const mans = this.layout.nodes.filter(n => n.type === 'MANUAL_ZONE' && this.healthy(rtOf(n)))
-    if (!autos.length && !mans.length) return null
+    // 자동화 입구: 셔틀·Kiva형 AMR / 수작업 입구: 수작업 존·DPS (팔레트랙은 대형·이형 전용)
     const o = t.order
+    const autos = this.layout.nodes.filter(n => (n.type === 'ASRS_SHUTTLE' || n.type === 'GTP_AMR') && this.healthy(rtOf(n)))
+    const racks = this.layout.nodes.filter(n => n.type === 'PALLET_RACK' && this.healthy(rtOf(n)))
+    let mans = this.layout.nodes.filter(n => (n.type === 'MANUAL_ZONE' || n.type === 'DPS_ZONE') && this.healthy(rtOf(n)))
+    const bulky = o.irregular || o.volumeL > 60
+    if (bulky && racks.length) mans = racks
+    else if (!mans.length) mans = racks
+    if (!autos.length && !mans.length) return null
     const total = this.assigned.auto + this.assigned.manual + 1
     let useAuto = autos.length > 0
     if (!mans.length) useAuto = true
-    else if (!autos.length || o.irregular) useAuto = false          // 1단계: 이형은 자동화 진입 불가
+    else if (!autos.length || bulky) useAuto = false          // 1단계: 이형·대형은 자동화 진입 불가
     else {
       useAuto = this.assigned.auto / total < this.gp.autoZoneRatioPct / 100   // 2단계: 설비군 비율
       // 3단계: 동적 부하 분산 (자동화 처리 한계 초과 시 수작업 존 우회)
@@ -348,8 +448,9 @@ export class Engine {
     if (!this.autoReroute) return
     const alts = this.alternatives(n)
     if (!alts.length) return
-    const move = [...rt.queue, ...rt.serving.map(s => s.task)]
-    rt.queue = []; rt.serving = []
+    const move = [...rt.queue, ...rt.serving.map(s => s.task), ...rt.held]
+    rt.queue = []; rt.serving = []; rt.held = []; rt.slotsUsed = 0; rt.slotReleases = []
+    move.forEach(tk => (tk.slot = false))
     // 잔여 작업 인접 설비/수작업 존으로 재할당
     move.forEach((tk, i) => {
       const a = alts[i % Math.min(alts.length, 3)]
@@ -458,8 +559,10 @@ export class Engine {
     for (const n of this.layout.nodes) {
       const rt = this.rt.get(n.id)!
       const srv = this.servers(n, rt)
-      const spec = CATALOG[n.type]
+      const spec = resolveSpec(n)
       if (!srv && spec.category === 'AUX') continue
+      const das = n.type === 'DAS_WALL' ? this.dasRule(n) : null
+      if (das) this.dasTick(n, rt, das)
       // 고장 중: 진행 정지
       if (rt.h.level === 'FAULT') for (const s of rt.serving) s.finish += dt
       // 포장재 소진
@@ -469,8 +572,14 @@ export class Engine {
         for (let i = rt.serving.length - 1; i >= 0; i--) {
           const s = rt.serving[i]
           if (s.finish > this.t) continue
+          if (das?.releaseMode === 'WALL_BATCH') {         // 셀 완료 → 일괄 출고 대기 (셀 계속 점유, 작업자는 해제)
+            rt.serving.splice(i, 1); rt.done++
+            if (!rt.held.length) rt.heldSince = this.t
+            rt.held.push(s.task); continue
+          }
           const r = this.route(n, rt, s.task)
           if (r.k === 'blocked') { s.blocked = true; rt.blockedSec += dt; continue }
+          if (das) this.releaseSlot(rt, s.task, das.slotClearSec)
           rt.serving.splice(i, 1); rt.done++
           s.task.extra = 0
           if (n.type === 'PACKING') { rt.material -= 0.06; if (rt.material <= this.num(n, 'materialWarnPct', 15)) this.raise(n.id, 'material', 'WARNING', `${n.name}: 포장재 잔량 ${Math.max(0, rt.material).toFixed(0)}% (임계 ${this.num(n, 'materialWarnPct', 15)}%)`, '테이프/박스/비닐 보충 필요. 소진 시 라인이 정지됩니다.'); if (rt.material <= 0) rt.stoppedUntil = this.t + 90 }
@@ -486,7 +595,9 @@ export class Engine {
         const resv = this.reserved(n, srv)
         while (rt.serving.length < srv && rt.queue.length) {
           if (!rt.queue[0].urgent && rt.serving.length >= srv - resv && resv > 0 && rt.serving.length >= Math.max(1, srv - resv)) break
+          if (das?.slotAssign === 'DYNAMIC' && rt.slotsUsed >= this.num(n, 'slots', 48)) break   // 동적 할당: 빈 셀 없으면 대기
           const tk = this.takeNext(n, rt)
+          if (das?.slotAssign === 'DYNAMIC') { rt.slotsUsed++; tk.slot = true }
           rt.serving.push({ task: tk, start: this.t, finish: this.t + this.svcTime(n, rt, tk), blocked: false })
         }
       }
@@ -507,7 +618,7 @@ export class Engine {
       if (this.t % 5 === 0) {
         this.updateHealth(n, rt, util)
         const stuck = rt.serving.length > 0 && rt.serving.every(s => s.blocked)
-        const entry = spec.category === 'STORAGE' || spec.category === 'MANUAL'   // 입구 대기열은 웨이브 투입분이므로 병목 판정 제외
+        const entry = spec.category === 'STORAGE' || spec.category === 'MANUAL' || n.type === 'DPS_ZONE'   // 입구 대기열은 웨이브 투입분이므로 병목 판정 제외
         const bn = entry ? stuck && rt.queue.length > 5 : (rt.queue.length > Math.max(12, srv * 4) && util > 0.9) || (stuck && rt.queue.length > 5)
         const streak = (this.blockedStreak.get(n.id) ?? 0) + (bn ? 5 : -5)
         this.blockedStreak.set(n.id, Math.max(0, Math.min(120, streak)))
@@ -531,6 +642,36 @@ export class Engine {
       this.samples.push({ t: this.t, progress: k.progress, uph: k.uph, wip: k.wip, auto: k.utilByCat.auto, manual: k.utilByCat.manual, sorter: k.utilByCat.sorter, transport: k.utilByCat.transport })
     }
     if (this.finishedAt === null && this.isFinished()) { this.finishedAt = this.t; this.logEv('전체 오더 처리 완료') }
+  }
+  private releaseSlot(rt: RT, t: Task, clearSec: number) {
+    if (!t.slot) return
+    t.slot = false
+    rt.slotReleases.push(this.t + clearSec)           // 셀 비우기(포장 인계) 후 재사용
+  }
+  /** DAS: 셀 해제·일괄 출고 처리 */
+  private dasTick(n: EquipNode, rt: RT, r: NonNullable<ReturnType<Engine['dasRule']>>) {
+    if (rt.slotReleases.length) {
+      const keep: number[] = []
+      for (const at of rt.slotReleases) { if (at <= this.t) rt.slotsUsed = Math.max(0, rt.slotsUsed - 1); else keep.push(at) }
+      rt.slotReleases = keep
+    }
+    rt.slotInt += rt.slotsUsed; rt.slotPeak = Math.max(rt.slotPeak, rt.slotsUsed)
+    if (r.releaseMode !== 'WALL_BATCH' || !rt.held.length || rt.h.level === 'FAULT') return
+    const idle = rt.queue.length === 0 && rt.serving.length === 0
+    const due = rt.held.length >= r.batchSize || (idle && this.t - rt.heldSince > 90) || rt.slotsUsed >= this.num(n, 'slots', 48)
+    if (!due) return
+    const remain: Task[] = []
+    for (const tk of rt.held) {
+      const rr = this.route(n, rt, tk)
+      if (rr.k === 'blocked' || rr.k === 'loop') { remain.push(tk); continue }
+      this.releaseSlot(rt, tk, r.slotClearSec)
+      if (rr.k === 'done') this.complete(tk, false)
+      else if (rr.k === 'reject') { tk.exception = true; this.complete(tk, true) }
+      else this.enqueue(rr.id, tk)
+    }
+    if (remain.length < rt.held.length) rt.batches++
+    rt.held = remain
+    rt.heldSince = this.t
   }
   private outsOf(id: string) { return this.outs.get(id) ?? [] }
   private paused(n: EquipNode, rt: RT) {
@@ -591,7 +732,7 @@ export class Engine {
       etaSec: uph > 0 ? ((total - this.doneCount) / uph) * 3600 : Infinity,
       urgentDone: this.urgentDone, urgentTotal: this.tasks.filter(t => t.urgent).length,
       urgentAvgLeadSec: this.urgentDone ? this.urgentLeadSum / this.urgentDone : 0,
-      utilByCat: { auto: cat(n => n.type === 'ASRS_SHUTTLE'), manual: cat(n => n.type === 'MANUAL_ZONE'), sorter: cat(n => n.type === 'SORTER'), transport: cat(n => n.type === 'AGV_FLEET' || n.type === 'CONVEYOR'), pick: cat(n => n.type === 'GTP_STATION' || n.type === 'QPS_ZONE'), pack: cat(n => n.type === 'PACKING' || n.type === 'PALLETIZER') },
+      utilByCat: { auto: cat(n => n.type === 'ASRS_SHUTTLE' || n.type === 'GTP_AMR'), manual: cat(n => n.type === 'MANUAL_ZONE' || n.type === 'PALLET_RACK'), sorter: cat(n => n.type === 'SORTER' || n.type === 'DAS_WALL'), transport: cat(n => n.type === 'AGV_FLEET' || n.type === 'CONVEYOR'), pick: cat(n => ['GTP_STATION', 'QPS_ZONE', 'DPS_ZONE', 'WORKBENCH'].includes(n.type)), pack: cat(n => n.type === 'PACKING' || n.type === 'PALLETIZER') },
       finishedAt: this.finishedAt, waveReleased: this.waveReleased, waveTotal: this.waves.length,
     }
   }
@@ -603,7 +744,7 @@ export class Engine {
     const srv = Math.max(1, this.servers(n, rt))
     const el = Math.max(1, this.t)
     const avgUtil = rt.busySec / (srv * el), avgQ = rt.qInt / el
-    const entry = CATALOG[n.type].category === 'STORAGE' || CATALOG[n.type].category === 'MANUAL'
+    const entry = ['STORAGE', 'MANUAL'].includes(resolveSpec(n).category) || n.type === 'DPS_ZONE'
     const qw = entry ? 0.15 : 0.5
     const recent = rt.emaUtil * (1 - qw) + Math.min(1, rt.emaQ / (srv * 3 + 6)) * qw
     const overall = Math.min(1, avgUtil * (1 - qw) + Math.min(1, avgQ / (srv * 3 + 6)) * qw)
@@ -618,12 +759,18 @@ export class Engine {
 
   report() {
     const k = this.kpi()
-    const rows = this.layout.nodes.filter(n => CATALOG[n.type].category !== 'AUX').map(n => {
+    const rows = this.layout.nodes.filter(n => resolveSpec(n).category !== 'AUX').map(n => {
       const rt = this.rt.get(n.id)!, srv = Math.max(1, this.servers(n, rt))
       const el = Math.max(1, this.t)
-      return { id: n.id, name: n.name, type: n.type, util: rt.busySec / (srv * el), avgQ: rt.qInt / el, peakQ: rt.peakQ, blockedSec: rt.blockedSec, done: rt.done, pressure: this.pressure(n.id), rejects: rt.rejects, recirc: rt.recirc }
+      const slots = this.num(n, 'slots', 48)
+      return {
+        id: n.id, name: n.name, type: n.type, modelId: n.modelId, util: rt.busySec / (srv * el), avgQ: rt.qInt / el, peakQ: rt.peakQ, blockedSec: rt.blockedSec, done: rt.done, pressure: this.pressure(n.id), rejects: rt.rejects, recirc: rt.recirc,
+        avgProcSec: rt.procN ? rt.procSec / rt.procN : 0,
+        das: n.type === 'DAS_WALL' ? { slotUtil: rt.slotInt / (slots * el), slotPeak: rt.slotPeak, slots, batches: rt.batches, overflowRouted: rt.overflowRouted } : undefined,
+        dps: n.type === 'DPS_ZONE' ? { splits: rt.splits, toteOverflows: rt.toteOverflows, avgZones: rt.procN ? rt.zoneVisits / rt.procN : 0 } : undefined,
+      }
     })
-    const entryIds = new Set(this.layout.nodes.filter(n => ['STORAGE', 'MANUAL'].includes(CATALOG[n.type].category)).map(n => n.id))
+    const entryIds = new Set(this.layout.nodes.filter(n => ['STORAGE', 'MANUAL'].includes(resolveSpec(n).category) || n.type === 'DPS_ZONE').map(n => n.id))
     const score = (r: { id: string; avgQ: number; util: number }) => (entryIds.has(r.id) ? r.avgQ * 0.1 : r.avgQ) + r.util * 10
     const ranked = [...rows].filter(r => r.done > 0).sort((a, b) => score(b) - score(a))
     const advice: string[] = []
