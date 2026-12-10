@@ -5,6 +5,7 @@ import { ruleShort } from './LeftPanel'
 import { crewPose, STATE_COLOR, STATE_KO, type CrewRT, type CrewState } from '../crew'
 import { fmtClock } from '../orders'
 import { activeEngine, useWos } from '../store'
+import { typicalOf } from '../guardrails'
 import { Btn, KV, Meta, Section, Slider, Tabs, selectCls } from './ui'
 
 const LVL: Record<string, string> = { OK: '#4cc38a', WARNING: '#e8b13a', CRITICAL: '#f07b3f', FAULT: '#e5484d' }
@@ -106,8 +107,12 @@ function NodePanel() {
             if (p.kind === 'toggle') return (
               <label key={p.key} className="mb-2.5 flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={!!v} onChange={ev => s.setParam(node.id, p.key, ev.target.checked)} />{p.label}</label>)
             const isW = agvKeys.includes(p.key)
-            return <Slider key={p.key} label={p.label} help={p.help} value={v as number} min={p.min!} max={p.max!} step={p.step!} unit={p.unit} pct={isW}
-              onChange={x => (isW ? s.setAgvWeight(node.id, p.key, x) : s.setParam(node.id, p.key, x))} />
+            const ty = isW ? null : typicalOf(node, p.key), out = ty && ((v as number) < ty[0] || (v as number) > ty[1])
+            return <div key={p.key}>
+              <Slider label={p.label} help={p.help} value={v as number} min={p.min!} max={p.max!} step={p.step!} unit={p.unit} pct={isW}
+                onChange={x => (isW ? s.setAgvWeight(node.id, p.key, x) : s.setParam(node.id, p.key, x))} />
+              {out && <div className="-mt-2 mb-3 text-[11px] text-warn" title={ty![2]}>일반 범위 {ty![0]}~{ty![1]}{p.unit ? ` ${p.unit}` : ''} · {ty![2]}</div>}
+            </div>
           })}
           {g.startsWith('작업 할당') && <div className="font-mono text-[11px] text-slate-500">Σ {Math.round(agvKeys.reduce((a, k) => a + (node.parameters[k] as number), 0) * 100)}%</div>}
         </Section>

@@ -21,8 +21,12 @@ export default function Dashboard() {
   const inProg = Math.max(0, k.total - k.done - k.waiting)
   const parts: [string, number, string][] = [['완료', k.done - k.exceptions, '#4cc38a'], ['예외', k.exceptions, '#e5484d'], ['진행', inProg, '#1e8fff'], ['미투입', k.waiting, '#283044']]
   const etaAt = k.finishedAt ?? (isFinite(k.etaSec) ? e.t + k.etaSec : null)
+  const g = s.global
+  const endSec = ((g.shiftEndMin ?? 1080) - (g.shiftStartMin ?? 540)) * 60
   const onTime = etaAt !== null && etaAt <= k.lastCutoff
-  const span = Math.max(k.lastCutoff, etaAt ?? 0, e.t) * 1.08 || 3600
+  const over = etaAt !== null ? etaAt - endSec : 0
+  const brk = (g.breaks ?? []).map(b => ({ ...b, s0: b.startMin * 60 - (g.shiftStartMin ?? 540) * 60 }))
+  const span = Math.max(Math.min(k.lastCutoff, 86400), endSec, etaAt ?? 0, e.t) * 1.04 || 3600
   const pct = (x: number) => `${Math.min(100, (x / span) * 100)}%`
   const ppl = k.workers || 1
   return (
@@ -33,10 +37,12 @@ export default function Dashboard() {
           onClick={ev => { const r = ev.currentTarget.getBoundingClientRect(); s.seek(((ev.clientX - r.left) / r.width) * span) }}>
           <div className="absolute inset-y-0 left-0 rounded-l-md bg-signal/20" style={{ width: pct(e.t) }} />
           <div className="absolute inset-y-0 w-0.5 bg-signal" style={{ left: pct(e.t) }} />
-          <div className="absolute inset-y-0 w-px bg-bad" style={{ left: pct(k.lastCutoff) }} title={`최종 마감 ${fmtClock(k.lastCutoff).slice(0, 5)}`} />
+          {brk.map((b, i) => <div key={i} className="absolute inset-y-0 bg-white/[0.07]" style={{ left: pct(b.s0), width: pct(b.durMin * 60) }} title={`${b.label ?? '휴게'} ${b.durMin}분`} />)}
+          <div className="absolute inset-y-0 w-px bg-slate-400" style={{ left: pct(endSec) }} title={`근무 종료 ${fmtClock(endSec).slice(0, 5)}`} />
+          <div className="absolute inset-y-0 w-px bg-bad" style={{ left: pct(Math.min(k.lastCutoff, span)) }} title={`최종 마감 ${fmtClock(k.lastCutoff).slice(0, 5)}`} />
           {etaAt !== null && <div className={`absolute inset-y-1 w-1 rounded ${onTime ? 'bg-good' : 'bg-warn'}`} style={{ left: pct(etaAt) }} title={`예상 완료 ${fmtClock(etaAt).slice(0, 5)}`} />}
           <div className="pointer-events-none absolute inset-0 flex items-center justify-between px-2 font-mono text-[11px] text-slate-400">
-            <span>09:00</span><span className="text-slate-200">{fmtClock(e.t)}</span><span>{fmtClock(span).slice(0, 5)}</span>
+            <span>{fmtClock(0).slice(0, 5)}</span><span className="text-slate-200">{fmtClock(e.t)}</span><span>{fmtClock(span).slice(0, 5)}</span>
           </div>
         </div>
         <div className="flex h-6 w-[260px] overflow-hidden rounded-md" title="오더 상태 분포">
@@ -48,10 +54,10 @@ export default function Dashboard() {
         <Stat label="UPH" value={k.uph.toFixed(0)} sub={`인당 ${(k.uph / ppl).toFixed(0)} · ${ppl}명`} />
         <Stat label="웨이브" value={`${k.waveReleased} / ${k.waveTotal}`} sub={`WIP ${k.wip} · 대기열 ${k.queued}`} />
         <Stat label="다음 마감" value={k.nextCutoff !== null ? fmtClock(k.nextCutoff).slice(0, 5) : '--:--'} sub={k.nextCutoff !== null ? `남은 ${fmtDur(Math.max(0, k.nextCutoff - e.t))}` : '없음'} tone={k.nextCutoff !== null && k.nextCutoff - e.t < 900 ? 'warn' : 'ok'} />
-        <Stat label="예상 완료" value={etaAt !== null ? fmtClock(etaAt).slice(0, 5) : '--:--'} sub={k.finishedAt ? '완료' : etaAt === null ? '산출 중' : onTime ? '마감 내 완료' : `마감 ${fmtDur(etaAt - k.lastCutoff)} 초과`} tone={etaAt === null ? undefined : onTime ? 'ok' : 'bad'} />
+        <Stat label="예상 완료" value={etaAt !== null ? fmtClock(etaAt).slice(0, 5) : '--:--'} sub={k.finishedAt ? '완료' : etaAt === null ? '산출 중' : over > 0 ? `연장 ${fmtDur(over)}` : onTime ? '근무 내 · 마감 내' : `마감 ${fmtDur(etaAt - k.lastCutoff)} 초과`} tone={etaAt === null ? undefined : !onTime ? 'bad' : over > 0 ? 'warn' : 'ok'} />
         <Stat label="마감 초과" value={`${k.late}`} tone={k.late ? 'bad' : 'ok'} sub={`리젝트 ${k.exceptions}건`} />
         <Stat label="교통 혼잡" value={tr.movingNow ? `${((tr.blockedNow / Math.max(1, tr.agentsNow)) * 100).toFixed(0)}%` : '0%'} sub={`정체 ${tr.blockedNow} / 운행 ${tr.agentsNow} · 교착 ${tr.deadlocks}`} tone={tr.blockedNow / Math.max(1, tr.agentsNow) > 0.25 ? 'warn' : 'ok'} />
-        <Stat label="알람" value={String(act.length)} tone={act.some(a => a.level === 'CRITICAL') ? 'bad' : act.length ? 'warn' : 'ok'} sub={`긴급 ${k.urgentDone}/${k.urgentTotal}`} />
+        <Stat label="알람" value={k.onBreak ? '휴게' : String(act.length)} tone={act.some(a => a.level === 'CRITICAL') ? 'bad' : act.length ? 'warn' : 'ok'} sub={`긴급 ${k.urgentDone}/${k.urgentTotal}`} />
         <div className="flex-1" />
         <button onClick={() => setOpen(!open)} aria-label={open ? '차트 접기' : '차트 펼치기'} className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors duration-150 hover:bg-slate-700">{open ? <ChevronDown size={16} strokeWidth={1.5} /> : <ChevronUp size={16} strokeWidth={1.5} />}</button>
       </div>

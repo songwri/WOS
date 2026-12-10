@@ -6,14 +6,15 @@ import { applyVirtualOverrides, virtualDxfText } from './dxfSample'
 import { Engine } from './engine'
 import { deriveEdges, findSnap, isBlocked, makeFromModel, rotateNode, validateLayout, type Issue, type Rect } from './geometry'
 import { getModel, onRegistryChange, portsOf, registerModel, resolveSpec } from './models/registry'
-import { generateBatch, makeUrgent } from './orders'
+import { defaultProfile, generateBatch, generateFromProfile, makeUrgent, parseCsv, parseOrderRows, profileFromOrders, rebaseOrders, setShiftStart, type ImportResult } from './orders'
+import { summarize, type RepSummary, type RunSummary } from './stats'
 import { generateRacks } from './rackgen'
 import { buildSampleLayout } from './sample'
-import type { BatchConfig, EquipNode, GlobalParams, Mode, Order, ViewMode, WarehouseLayout } from './types'
+import type { BatchConfig, EquipNode, GlobalParams, Mode, Order, OrderProfile, ViewMode, WarehouseLayout } from './types'
 
 export interface DxfState { name: string; text: string; virtual: boolean; report: ImportReport | null }
 
-export interface SimReport { report: ReturnType<Engine['report']>; at: number }
+export interface SimReport { report: ReturnType<Engine['report']>; at: number; reps?: RepSummary }
 type Pending = { calibrating: 0 | 1 | 2; pts: { x: number; y: number }[] }
 
 interface State {
@@ -21,6 +22,10 @@ interface State {
   layout: WarehouseLayout
   global: GlobalParams
   orders: Order[]; batches: BatchConfig[]
+  profile: OrderProfile; orderSource: 'profile' | 'imported' | 'batch'
+  importInfo: (Omit<ImportResult, 'orders'> & { name: string; count: number }) | null
+  reps: number
+  wizard: boolean; reportOpen: boolean
   selected: string | null
   toast: string | null
   issues: Issue[]
@@ -66,6 +71,11 @@ interface State {
   revalidate: () => void
 
   addBatch: (c: BatchConfig) => void
+  setProfile: (p: Partial<OrderProfile>) => void
+  importOrders: (f: File) => Promise<void>
+  setReps: (n: number) => void
+  setWizard: (b: boolean) => void
+  setReportOpen: (b: boolean) => void
   clearOrders: () => void
   injectUrgent: (n: number) => void
 
@@ -87,6 +97,13 @@ interface State {
   setAreaPick: (p: { x: number; y: number }[] | null) => void
 }
 
+const runOf = (r: ReturnType<Engine['report']>, g: GlobalParams, seed: number): RunSummary => {
+  const endSec = ((g.shiftEndMin ?? 1080) - (g.shiftStartMin ?? 540)) * 60
+  return { seed, finishSec: r.t, avgUph: r.avgUph, peakUph: r.peakUph, late: r.kpi.late, total: r.kpi.total, exceptions: r.kpi.exceptions, onTimePct: r.kpi.total ? ((r.kpi.total - r.kpi.late) / r.kpi.total) * 100 : 100, overtimeSec: Math.max(0, r.t - endSec), holdSec: r.traffic.holdSec }
+}
+/** 단일 실행 결과도 같은 형식으로 */
+const single = (r: ReturnType<Engine['report']>, g: GlobalParams): SimReport => ({ report: r, at: r.t, reps: summarize([runOf(r, g, 0)], Object.fromEntries(r.rows.map(x => [x.id, [x.util]]))) })
+
 const refresh = (l: WarehouseLayout): WarehouseLayout => ({ ...l, edges: deriveEdges(l.nodes) })
 
 const virtualLayout = () => {
@@ -99,11 +116,14 @@ export const useWos = create<State>((set, get) => {
   const v0 = virtualLayout()
   const sample = v0.layout
   onRegistryChange(() => set({ modelsVer: get().modelsVer + 1, layout: { ...get().layout, nodes: [...get().layout.nodes] } }))
-  const initOrders = generateBatch({ round: 1, count: 1500, urgentPct: 3, cutoffMin: 180 }, 0)
+  setShiftStart(DEFAULT_GLOBAL.shiftStartMin ?? 540)
+  const prof0 = defaultProfile('ecommerce', 1500)
+  const initOrders = generateFromProfile(prof0, DEFAULT_GLOBAL.shiftStartMin ?? 540)
   return {
     mode: 'DESIGN', view: '2D',
     layout: sample, global: { ...DEFAULT_GLOBAL },
-    orders: initOrders, batches: [{ round: 1, count: 1500, urgentPct: 3, cutoffMin: 180 }],
+    orders: initOrders, batches: [],
+    profile: prof0, orderSource: 'profile', importInfo: null, reps: 5, wizard: false, reportOpen: false,
     selected: null, toast: null, issues: [],
     showHeat: false, showNav: false, showPorts: true, showWarn: true,
     live: null, sim: null, running: false, speed: 10, tick: 0, frac: 0, cam: { yaw: 0, pitch: 48 }, accel: 1, autoReroute: true,
@@ -254,7 +274,14 @@ export const useWos = create<State>((set, get) => {
     setGlobal: p => {
       const g = { ...get().global, ...p }
       if (p.autoZoneRatioPct !== undefined) g.manualZoneRatioPct = 100 - p.autoZoneRatioPct
+      const shift = p.shiftStartMin !== undefined && p.shiftStartMin !== get().global.shiftStartMin
       set({ global: g })
+      if (shift) {
+        // 근무 시작 시각 변경: 시계 기준 이동 + 오더의 접수·마감 상대 시각 재계산
+        setShiftStart(g.shiftStartMin!)
+        const { orderSource, profile, orders } = get()
+        set({ orders: orderSource === 'profile' ? generateFromProfile(profile, g.shiftStartMin!) : rebaseOrders(orders, g.shiftStartMin!), live: null, sim: null, simReport: null, running: false })
+      }
     },
     setLayoutProp: p => { set({ layout: { ...get().layout, ...p } }); get().revalidate() },
     loadLayout: l => { set({ layout: refresh(l), selected: null, live: null, sim: null }); get().revalidate() },
@@ -268,6 +295,28 @@ export const useWos = create<State>((set, get) => {
       set({ orders: [...orders, ...added], batches: [...batches, c], live: null, sim: null })
     },
     clearOrders: () => set({ orders: [], batches: [], live: null, sim: null }),
+    setProfile: p => {
+      const profile = { ...get().profile, ...p }
+      if (p.preset === undefined && get().profile.preset !== 'imported') profile.preset = Object.keys(p).some(k => !['total', 'peakFactor', 'seed'].includes(k)) ? 'custom' : profile.preset
+      set({ profile, orderSource: 'profile', orders: generateFromProfile(profile, get().global.shiftStartMin ?? 540), live: null, sim: null, simReport: null, running: false })
+    },
+    importOrders: async f => {
+      try {
+        const g = get().global, start = g.shiftStartMin ?? 540
+        let rows: (string | number | boolean | Date | null)[][]
+        if (/\.xlsx?$/i.test(f.name)) { const { readSheet } = await import('read-excel-file/browser'); rows = await readSheet(f) as typeof rows }
+        else rows = parseCsv(await f.text())
+        const r = parseOrderRows(rows, start, get().profile.carriers)
+        if (!r.orders.length) throw new Error('오더 행이 없습니다')
+        const hours = Math.max(1, Math.ceil(((g.shiftEndMin ?? 1080) - start) / 60))
+        const profile = profileFromOrders(r.orders, start, get().profile.carriers, hours)
+        set({ orders: r.orders, orderSource: 'imported', profile, importInfo: { name: f.name, count: r.orders.length, level: r.level, rows: r.rows, mapped: r.mapped, warnings: r.warnings }, live: null, sim: null, simReport: null, running: false })
+        get().toastMsg(`오더 ${r.orders.length.toLocaleString()}건 가져옴 (${r.level === 'LINE' ? '라인 단위 집계' : '오더 단위'})`)
+      } catch (err) { get().toastMsg('가져오기 실패: ' + (err as Error).message) }
+    },
+    setReps: n => set({ reps: n }),
+    setWizard: b => set({ wizard: b }),
+    setReportOpen: b => set({ reportOpen: b }),
     injectUrgent: n => {
       const { mode, live, sim } = get()
       const e = mode === 'SIM' ? sim : live
@@ -299,7 +348,7 @@ export const useWos = create<State>((set, get) => {
       const steps = Math.min(3000, Math.floor(acc))
       for (let i = 0; i < steps; i++) e.step(1)
       const done = e.isFinished()
-      if (done && mode === 'SIM') set({ running: false, simReport: { report: e.report(), at: e.t } })
+      if (done && mode === 'SIM') set({ running: false, simReport: single(e.report(), global) })
       set({ tick: get().tick + 1, frac: done ? 0 : acc - Math.floor(acc) })
     },
     seek: toSec => {
@@ -309,21 +358,39 @@ export const useWos = create<State>((set, get) => {
       e.sync(layout, global)
       while (e.t < toSec && !e.isFinished()) e.step(1)
       set({ tick: get().tick + 1, frac: 0 })
-      if (e.isFinished() && mode === 'SIM') set({ running: false, simReport: { report: e.report(), at: e.t } })
+      if (e.isFinished() && mode === 'SIM') set({ running: false, simReport: single(e.report(), global) })
     },
     setCam: c => set({ cam: { ...get().cam, ...c } }),
     fastRun: () => {
+      // 같은 오더·레이아웃으로 난수 시드만 바꿔 N회 완주 → 평균과 95% 신뢰구간
+      const N = Math.max(1, get().reps)
+      const seeds = Array.from({ length: N }, (_, i) => 11 + i * 101)
+      const runs: RunSummary[] = [], util: Record<string, number[]> = {}
+      let first: ReturnType<Engine['report']> | null = null, firstEng: Engine | null = null
+      set({ running: false, simProgress: 0, simReport: null })
       get().initEngine('sim')
-      const e = get().sim!
-      set({ running: false, simProgress: 0 })
+      let k = 0
+      let e = get().sim!
       const total = e.tasks.length
       const loop = () => {
         const { layout, global, mode } = get()
         e.sync(layout, global)
-        const fin = e.runToEnd(14 * 3600, 1500)
-        set({ simProgress: Math.round((e.doneCount / total) * 100), tick: get().tick + 1 })
-        if (fin || mode !== 'SIM') { set({ simProgress: null, simReport: { report: e.report(), at: e.t }, showHeat: true }); return }
-        setTimeout(loop, 0)
+        const fin = e.runToEnd(16 * 3600, 1500)
+        set({ simProgress: Math.round(((k + e.doneCount / Math.max(1, total)) / N) * 100), tick: get().tick + 1 })
+        if (mode !== 'SIM') { set({ simProgress: null }); return }
+        if (!fin) { setTimeout(loop, 0); return }
+        const r = e.report()
+        runs.push(runOf(r, global, seeds[k]))
+        for (const row of r.rows) (util[row.id] ??= []).push(row.util)
+        if (k === 0) { first = r; firstEng = e }
+        k++
+        if (k < N) {
+          e = new Engine(structuredClone(layout), get().orders, { ...global }, seeds[k])
+          e.accel = get().accel; e.autoReroute = get().autoReroute
+          setTimeout(loop, 0); return
+        }
+        // 화면에는 첫 시드 결과를 재생용으로 유지
+        set({ sim: firstEng, simProgress: null, simReport: { report: first!, at: first!.t, reps: summarize(runs, util) }, showHeat: true, tick: get().tick + 1 })
       }
       setTimeout(loop, 0)
     },

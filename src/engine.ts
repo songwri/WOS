@@ -44,10 +44,12 @@ export interface Kpi {
   total: number; done: number; progress: number; uph: number; wip: number; exceptions: number; late: number
   etaSec: number; urgentDone: number; urgentTotal: number; urgentAvgLeadSec: number
   utilByCat: Record<string, number>; finishedAt: number | null; waveReleased: number; waveTotal: number
-  waiting: number; queued: number; lastCutoff: number; nextCutoff: number | null; workers: number
+  waiting: number; queued: number; lastArrival: number; onBreak: boolean; lastCutoff: number; nextCutoff: number | null; workers: number
 }
 
 const EDGE_SPEED = 3.0
+/** 휴게 시 작업이 멈추는 사람 운영 설비 */
+const HUMAN = new Set<EquipNode['type']>(['MANUAL_ZONE', 'PICK_CREW', 'GTP_STATION', 'QPS_ZONE', 'WORKBENCH', 'DAS_WALL', 'DPS_ZONE', 'PACKING', 'PALLET_RACK', 'ASRS_SHUTTLE'])
 const AGENT_TYPES = new Set<EquipNode['type']>(['PICK_CREW', 'PALLET_RACK', 'AGV_FLEET', 'GTP_AMR'])
 const FLEET_KIND: Partial<Record<EquipNode['type'], AgentKind>> = { PALLET_RACK: 'FORK', AGV_FLEET: 'AMR', GTP_AMR: 'AMR' }
 const ids = (n: EquipNode) => n.id
@@ -67,6 +69,8 @@ export class Engine {
   waves: Task[][] = []
   waveReleased = 0
   scheduled: Task[] = []             // 하달 대기 중인 긴급 오더
+  pending: Task[] = []               // 웨이브는 릴리즈됐지만 아직 접수 전인 오더
+  private breakOn = false
   doneTimes: number[] = []
   doneCount = 0; exceptionCount = 0; lateCount = 0
   urgentDone = 0; urgentLeadSum = 0
@@ -98,7 +102,13 @@ export class Engine {
       ;(task.urgent ? urgent : normal).push(task)
     }
     // 전역 최적화: 평준화 후 서브 웨이브 분할
-    const leveled = levelOrders(normal.sort((a, b) => a.order.batchNo - b.order.batchNo).map(t => t.order))
+    // 접수 30분 구간별로 평준화 → 웨이브는 접수 순서를 따름
+    const buckets = new Map<number, Order[]>()
+    for (const t of normal.sort((a, b) => a.order.batchNo - b.order.batchNo || a.order.arriveSec - b.order.arriveSec)) {
+      const k = t.order.batchNo * 1000 + Math.floor(t.order.arriveSec / 1800)
+      if (!buckets.has(k)) buckets.set(k, []); buckets.get(k)!.push(t.order)
+    }
+    const leveled = [...buckets.keys()].sort((a, b) => a - b).flatMap(k => levelOrders(buckets.get(k)!))
     const byOrder = new Map(normal.map(t => [t.order.orderId, t]))
     const size = Math.max(10, gp.subWaveSize)
     for (let i = 0; i < leveled.length; i += size) {
@@ -159,7 +169,18 @@ export class Engine {
   private _load = 0
   private activeLoad() { return this._load }
 
+  /** 현재 휴게 중인 슬롯 */
+  breakNow() {
+    const clock = ((this.gp.shiftStartMin ?? 540) * 60 + this.t) / 60
+    return (this.gp.breaks ?? []).find(b => clock >= b.startMin && clock < b.startMin + b.durMin) ?? null
+  }
+  onBreak(n: EquipNode) { return this.breakOn && HUMAN.has(n.type) }
   servers(n: EquipNode, rt: RT): number {
+    const base = this.baseServers(n, rt)
+    if (!base || !this.onBreak(n)) return base
+    return this.gp.breakMode === 'STAGGER' ? Math.ceil(base / 2) : 0
+  }
+  private baseServers(n: EquipNode, rt: RT): number {
     if (rt.h.level === 'FAULT') return 0
     if (this.t < rt.stoppedUntil) return 0
     switch (n.type) {
@@ -442,7 +463,11 @@ export class Engine {
   }
   private releaseWave(w: number) {
     let n = 0
-    for (const t of this.waves[w]) { const id = this.assignEntry(t); if (id) { this.enqueue(id, t); n++ } else t.order.status = 'WAITING' }
+    for (const t of this.waves[w]) {
+      if (t.order.arriveSec > this.t) { this.pending.push(t); continue }   // 아직 접수 전 → 접수 시각에 투입
+      const id = this.assignEntry(t); if (id) { this.enqueue(id, t); n++ } else t.order.status = 'WAITING'
+    }
+    this.pending.sort((a, b) => a.order.arriveSec - b.order.arriveSec)
     this.waveReleased = w + 1
     this.logEv(`웨이브 #${w + 1} 릴리즈 (${n}건)`)
   }
@@ -554,12 +579,23 @@ export class Engine {
       if (id) { tk.order.status = 'IN_PROGRESS'; this.enqueue(id, tk) } else this.scheduled.unshift(tk)
       if (!id) break
     }
-    // 웨이브 릴리즈
+    // 휴게
+    const br = this.breakNow()
+    if (!!br !== this.breakOn) { this.breakOn = !!br; this.logEv(br ? `${br.label ?? '휴게'} 시작 (${this.gp.breakMode === 'STAGGER' ? '절반 교대' : '전원'}, ${br.durMin}분)` : '휴게 종료 · 작업 재개') }
+    // 접수 도착
+    while (this.pending.length && this.pending[0].order.arriveSec <= this.t) {
+      const tk = this.pending[0]
+      const id = this.assignEntry(tk)
+      if (!id) break
+      this.pending.shift(); this.enqueue(id, tk)
+    }
+    // 웨이브 릴리즈 (이전 웨이브 중 접수된 오더의 진행률 기준)
     while (this.waveReleased < this.waves.length) {
       if (this.waveReleased > 0) {
-        const prev = this.waves[this.waveReleased - 1]
-        const prog = prev.filter(t => t.order.status === 'DONE' || t.order.status === 'EXCEPTION').length / prev.length * 100
+        const prev = this.waves[this.waveReleased - 1].filter(t => t.order.arriveSec <= this.t)
+        const prog = prev.length ? prev.filter(t => t.order.status === 'DONE' || t.order.status === 'EXCEPTION').length / prev.length * 100 : 100
         if (prog < this.gp.nextWaveReleasePct) break
+        if (this.waves[this.waveReleased][0] && this.waves[this.waveReleased][0].order.arriveSec > this.t) break   // 다음 웨이브 첫 오더 접수 전
       }
       this.releaseWave(this.waveReleased)
     }
@@ -776,7 +812,7 @@ export class Engine {
         w.segs.shift()
       }
       // 다음 운행: 카트 적재 수만큼 모이거나 대기 한도 초과 / 긴급 포함 시 출발
-      if (!w.segs.length && rt.queue.length) {
+      if (!w.segs.length && rt.queue.length && crew.workers.indexOf(w) < want) {
         const oldest = Math.min(...rt.queue.slice(0, cap).map(q => q.enteredAt))
         if (rt.queue.length >= cap || this.t - oldest >= waitLim || rt.queue.some(q => q.urgent)) {
           rt.queue.sort((a, b) => Number(b.urgent) - Number(a.urgent))
@@ -1017,7 +1053,7 @@ export class Engine {
     while (i > 0 && this.doneTimes[i - 1] >= from) i--
     const recent = lo - i
     const uph = this.t < 120 ? 0 : (recent / Math.min(window, this.t)) * 3600
-    const wip = this.tasks.length - this.doneCount - this.waves.slice(this.waveReleased).reduce((s, w) => s + w.length, 0) - this.scheduled.length
+    const wip = this.tasks.length - this.doneCount - this.waves.slice(this.waveReleased).reduce((s, w) => s + w.length, 0) - this.scheduled.length - this.pending.length
     const cat = (f: (n: EquipNode) => boolean) => {
       const ns = this.layout.nodes.filter(f); if (!ns.length) return 0
       return (ns.reduce((s, n) => s + this.rt.get(n.id)!.emaUtil, 0) / ns.length) * 100
@@ -1026,18 +1062,21 @@ export class Engine {
     return {
       total, done: this.doneCount, progress: total ? (uTotal / total) * 100 : 0, uph, wip: Math.max(0, wip),
       exceptions: this.exceptionCount, late: this.lateCount,
-      etaSec: uph > 0 ? ((total - this.doneCount) / uph) * 3600 : Infinity,
+      etaSec: uph > 0 ? Math.max(((total - this.doneCount) / uph) * 3600, (this._lastArr ?? 0) - this.t + 300) : Infinity,
       urgentDone: this.urgentDone, urgentTotal: this.tasks.filter(t => t.urgent).length,
       urgentAvgLeadSec: this.urgentDone ? this.urgentLeadSum / this.urgentDone : 0,
       utilByCat: { auto: cat(n => n.type === 'ASRS_SHUTTLE' || n.type === 'GTP_AMR'), manual: cat(n => n.type === 'MANUAL_ZONE' || n.type === 'PALLET_RACK' || n.type === 'PICK_CREW'), sorter: cat(n => n.type === 'SORTER' || n.type === 'DAS_WALL'), transport: cat(n => n.type === 'AGV_FLEET' || n.type === 'CONVEYOR'), pick: cat(n => ['GTP_STATION', 'QPS_ZONE', 'DPS_ZONE', 'WORKBENCH'].includes(n.type)), pack: cat(n => n.type === 'PACKING' || n.type === 'PALLETIZER') },
       finishedAt: this.finishedAt, waveReleased: this.waveReleased, waveTotal: this.waves.length,
-      waiting: this.waves.slice(this.waveReleased).reduce((s, w) => s + w.length, 0) + this.scheduled.length,
+      waiting: this.waves.slice(this.waveReleased).reduce((s, w) => s + w.length, 0) + this.scheduled.length + this.pending.length,
+      lastArrival: this._lastArr ??= Math.max(0, ...this.tasks.map(t => t.order.arriveSec)),
+      onBreak: this.breakOn,
       queued: [...this.rt.values()].reduce((s, r) => s + r.queue.length, 0),
       lastCutoff: this._cut.last, nextCutoff: this.nextCutoff(),
       workers: this.layout.nodes.reduce((s, n) => s + (['MANUAL_ZONE', 'PICK_CREW', 'GTP_STATION', 'QPS_ZONE', 'WORKBENCH', 'DAS_WALL'].includes(n.type) ? this.num(n, 'workers', 0) : n.type === 'ASRS_SHUTTLE' ? this.num(n, 'assignedWorkers', 0) : n.type === 'DPS_ZONE' ? this.num(n, 'zones', 0) : n.type === 'PALLET_RACK' ? this.num(n, 'forklifts', 0) : 0), 0),
     }
   }
 
+  private _lastArr: number | undefined
   private _cut = { last: 0, ver: -1 }
   /** 미완료 오더 중 가장 가까운 마감 */
   private nextCutoff(): number | null {

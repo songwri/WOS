@@ -1,4 +1,4 @@
-import { ChevronRight, Download, FileCode2, FilePlus2, FileUp, Image as ImageIcon, Rocket, Ruler, Siren, Trash2, Zap } from 'lucide-react'
+import { ChevronRight, Download, FileText, FileCode2, FilePlus2, FileUp, Image as ImageIcon, Rocket, Ruler, Siren, Trash2, Zap } from 'lucide-react'
 import { useState } from 'react'
 import { CATALOG, EQUIP_ORDER } from '../catalog'
 import { virtualDxfText } from '../dxfSample'
@@ -7,11 +7,12 @@ import type { OutputRule } from '../models/schema'
 import { fmtClock, fmtDur, profileSummary } from '../orders'
 import { activeEngine, useWos } from '../store'
 import { STATE_COLOR, STATE_KO } from '../crew'
+import { ProfileEditor, ShiftEditor } from './OrderSetup'
 import { Btn, FileBtn, KV, Meta, NumInput, Section, Slider, Tabs, selectCls } from './ui'
 
 const TABS = {
   DESIGN: [['lib', '라이브러리'], ['import', '도면'], ['space', '공간·랙']],
-  CONFIG: [['input', '투입'], ['profile', '프로파일'], ['list', '오더 목록']],
+  CONFIG: [['input', '오더'], ['shift', '근무'], ['profile', '요약'], ['list', '목록']],
   SIM: [['run', '실행'], ['bottleneck', '병목'], ['advice', '개선안']],
   LIVE: [['ops', '운영'], ['log', '이벤트']],
 } as const
@@ -265,29 +266,38 @@ function RackGen() {
 
 function Config({ tab }: { tab: string }) {
   const s = useWos()
-  const [f, setF] = useState({ round: s.batches.length + 1, count: 1500, urgentPct: 3, cutoffMin: 180 })
   const prof = profileSummary(s.orders)
   const normal = s.orders.filter(o => o.priority === 'NORMAL').length
   const waves = Math.ceil(normal / Math.max(10, s.global.subWaveSize))
-  if (tab === 'profile') return (
-    <Section title="오더 프로파일">
-      <KV k="총 오더" v={prof.total.toLocaleString()} />
-      <KV k="총 라인" v={prof.lines.toLocaleString()} />
-      <KV k="단품" v={prof.single.toLocaleString()} />
-      <KV k="합포장" v={prof.multi.toLocaleString()} />
-      <KV k="이형 (수작업 전용)" v={prof.irregular.toLocaleString()} />
-      <KV k="긴급" v={prof.urgent.toLocaleString()} tone={prof.urgent ? 'warn' : undefined} />
-      <div className="my-2 h-px bg-white/[0.06]" />
-      <KV k="서브 웨이브" v={`${waves}개 × ${s.global.subWaveSize}건`} />
-    </Section>
-  )
+  if (tab === 'shift') return <ShiftEditor />
+  if (tab === 'profile') {
+    const byCar = new Map<string, number>()
+    for (const o of s.orders) byCar.set(o.carrier ?? '-', (byCar.get(o.carrier ?? '-') ?? 0) + 1)
+    const pre = s.orders.filter(o => o.arriveSec <= 0).length
+    return (<>
+      <Section title="오더 구성">
+        <KV k="총 오더" v={prof.total.toLocaleString()} />
+        <KV k="총 라인 · 오더당" v={`${prof.lines.toLocaleString()} · ${(prof.lines / Math.max(1, prof.total)).toFixed(2)}`} />
+        <KV k="단품 · 합포장" v={`${prof.single.toLocaleString()} · ${prof.multi.toLocaleString()}`} />
+        <KV k="이형 (수작업 전용)" v={prof.irregular.toLocaleString()} />
+        <KV k="긴급" v={prof.urgent.toLocaleString()} tone={prof.urgent ? 'warn' : undefined} />
+        <KV k="근무 전 누적 접수" v={`${pre.toLocaleString()} (${((pre / Math.max(1, prof.total)) * 100).toFixed(0)}%)`} />
+        <KV k="서브 웨이브" v={`${waves}개 × ${s.global.subWaveSize}건`} />
+      </Section>
+      <Section title="마감별 물량">
+        {[...byCar.entries()].map(([k, v]) => <KV key={k} k={k} v={`${v.toLocaleString()}건 · ${((v / Math.max(1, prof.total)) * 100).toFixed(0)}%`} />)}
+      </Section>
+    </>)
+  }
   if (tab === 'list') return (
     <div className="px-4 py-3 text-xs">
       <table className="w-full">
-        <thead><tr className="h-8 text-left text-[11px] text-slate-500"><th className="font-normal">오더</th><th className="font-normal">구성</th><th className="text-right font-normal">등급</th></tr></thead>
+        <thead><tr className="h-8 text-left text-[11px] text-slate-500"><th className="font-normal">오더</th><th className="font-normal">접수</th><th className="font-normal">마감</th><th className="font-normal">구성</th><th className="text-right font-normal">등급</th></tr></thead>
         <tbody>{s.orders.slice(0, 200).map(o => (
           <tr key={o.orderId} className="h-7 border-t border-white/[0.06] text-slate-300">
-            <td className="font-mono">{o.orderId.slice(-8)}</td>
+            <td className="max-w-[72px] truncate font-mono">{o.orderId.slice(-8)}</td>
+            <td className="font-mono text-slate-400">{fmtClock(o.arriveSec).slice(0, 5)}</td>
+            <td className="font-mono text-slate-400">{fmtClock(o.cutoffSec).slice(0, 5)}</td>
             <td>{o.orderType === 'SINGLE' ? '단품' : `${o.lines}라인`}</td>
             <td className={`text-right ${o.priority === 'URGENT' ? 'text-[#ff8589]' : o.irregular ? 'text-warn' : ''}`}>{o.priority === 'URGENT' ? '긴급' : o.irregular ? '이형' : o.skuClass}</td>
           </tr>))}</tbody>
@@ -295,23 +305,7 @@ function Config({ tab }: { tab: string }) {
       {s.orders.length > 200 && <div className="mt-2 font-mono text-[11px] text-slate-500">상위 200 / {s.orders.length.toLocaleString()}건</div>}
     </div>
   )
-  return (
-    <>
-      <Section title="정기 오더 배치">
-        <div className="space-y-2">
-          <NumInput label="회차" value={f.round} min={1} onChange={v => setF({ ...f, round: v })} />
-          <NumInput label="오더 건수" value={f.count} min={10} max={8000} step={100} onChange={v => setF({ ...f, count: v })} />
-          <NumInput label="긴급 비율 (%)" value={f.urgentPct} min={0} max={30} onChange={v => setF({ ...f, urgentPct: v })} />
-          <NumInput label="출고 마감 (분)" value={f.cutoffMin} min={30} max={600} step={10} onChange={v => setF({ ...f, cutoffMin: v })} />
-        </div>
-        <div className="mt-3 flex gap-1"><Btn tone="primary" className="flex-1" onClick={() => s.addBatch(f)}>배치 추가</Btn><Btn tone="ghost" onClick={s.clearOrders} title="전체 삭제"><Trash2 size={14} strokeWidth={1.5} /></Btn></div>
-      </Section>
-      <Section title="배치 이력" right={<span className="font-mono font-normal text-slate-500">{s.batches.length}</span>}>
-        {s.batches.length === 0 ? <div className="text-xs text-slate-500">없음</div> :
-          s.batches.map((b, i) => <KV key={i} k={`${b.round}회차`} v={`${b.count.toLocaleString()}건 · 긴급 ${b.urgentPct}% · ${b.cutoffMin}분`} />)}
-      </Section>
-    </>
-  )
+  return <ProfileEditor />
 }
 
 function Live({ tab }: { tab: string }) {
@@ -350,7 +344,7 @@ function Live({ tab }: { tab: string }) {
 
 function Sim({ tab }: { tab: string }) {
   const s = useWos()
-  const r = s.simReport?.report
+  const r = s.simReport?.report, rp = s.simReport?.reps
   void s.tick
   const empty = <div className="px-4 py-4 text-xs text-slate-500">결과 없음</div>
   if (tab === 'bottleneck') return !r ? empty : (
@@ -397,18 +391,22 @@ function Sim({ tab }: { tab: string }) {
   return (
     <>
       <Section title="실험">
-        <Btn tone="run" className="w-full" disabled={s.simProgress !== null || s.orders.length === 0} onClick={s.fastRun} title="현재 레이아웃·오더·파라미터로 이산사건 시뮬레이션 완주"><Zap size={14} strokeWidth={1.75} />완주 실행</Btn>
+        <div className="mb-2 text-xs text-slate-400">반복 횟수</div>
+        <div className="mb-3 flex h-8 items-center rounded-lg bg-slate-800 p-0.5">{[1, 3, 5, 10].map(n => <button key={n} onClick={() => s.setReps(n)} className={`h-7 flex-1 rounded-md font-mono text-[11px] transition-colors duration-150 ${s.reps === n ? 'bg-slate-600 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>{n}회</button>)}</div>
+        <Btn tone="run" className="w-full" disabled={s.simProgress !== null || s.orders.length === 0} onClick={s.fastRun} title="같은 오더로 난수만 바꿔 반복 완주 → 평균과 95% 신뢰구간"><Zap size={14} strokeWidth={1.75} />완주 실행</Btn>
         {s.simProgress !== null && <div className="mt-2"><div className="h-1 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full bg-signal" style={{ width: `${s.simProgress}%` }} /></div><div className="mt-1 text-right font-mono text-[11px] text-slate-400">{s.simProgress}%</div></div>}
       </Section>
-      <Section title="결과">
-        {!r ? <div className="text-xs text-slate-500">결과 없음</div> : <>
-          <KV k="완료 시각" v={fmtClock(r.t)} />
-          <KV k="소요 시간" v={fmtDur(r.t)} />
-          <KV k="평균 UPH" v={r.avgUph.toFixed(0)} tone="signal" />
-          <KV k="최고 UPH" v={r.peakUph.toFixed(0)} />
-          <KV k="마감 초과" v={`${r.kpi.late}건`} tone={r.kpi.late ? 'bad' : 'good'} />
+      <Section title="결과" right={rp && rp.finish.n > 1 ? <span className="font-normal text-slate-500">{rp.finish.n}회 평균 ± 95%</span> : undefined}>
+        {!r ? <div className="text-xs text-slate-500">결과 없음</div> : rp ? <>
+          <KV k="완료 시각" v={`${fmtClock(rp.finish.mean).slice(0, 5)}${rp.finish.n > 1 ? ` ± ${Math.round(rp.finish.ci / 60)}분` : ''}`} />
+          {rp.finish.n > 1 && <KV k="범위" v={`${fmtClock(rp.finish.lo).slice(0, 5)} ~ ${fmtClock(rp.finish.hi).slice(0, 5)}`} />}
+          <KV k="평균 UPH" v={`${rp.uph.mean.toFixed(0)}${rp.uph.n > 1 ? ` ± ${rp.uph.ci.toFixed(0)}` : ''}`} tone="signal" />
+          <KV k="마감 준수율" v={`${rp.onTime.mean.toFixed(1)}%`} tone={rp.onTime.mean >= 99.5 ? 'good' : rp.onTime.mean >= 97 ? 'warn' : 'bad'} />
+          <KV k="마감 초과" v={`${rp.late.mean.toFixed(1)}건 (최대 ${rp.late.hi})`} tone={rp.late.hi ? 'bad' : 'good'} />
+          <KV k="연장 근무" v={rp.overtime.mean > 0 ? `${Math.round(rp.overtime.mean / 60)}분` : '없음'} tone={rp.overtime.mean > 0 ? 'warn' : 'good'} />
           <KV k="리젝트" v={`${r.kpi.exceptions}건`} tone={r.kpi.exceptions ? 'warn' : undefined} />
-        </>}
+          <Btn tone="primary" className="mt-3 w-full" onClick={() => s.setReportOpen(true)}><FileText size={14} strokeWidth={1.5} />보고서</Btn>
+        </> : null}
       </Section>
       {r && <div className="px-4 py-4"><Btn tone="primary" className="w-full" onClick={s.release} title="현재 파라미터로 관제 시작"><Rocket size={14} strokeWidth={1.5} />현장 릴리즈</Btn></div>}
     </>

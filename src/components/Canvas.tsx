@@ -274,7 +274,7 @@ export default function Canvas() {
         for (const [k2, [a2, d2]] of rt.byWave) if (a2 > d2 && (wv === -2 || k2 < wv)) { wv = k2; wa = a2; wd = d2 }
         if (wv === -2) for (const [k2, [a2, d2]] of rt.byWave) if (k2 >= wv) { wv = k2; wa = a2; wd = d2 }
         const f = wa ? wd / wa : 0
-        const label = lvl === 'FAULT' ? '정지' : rt.sleeping ? '절전' : n.type === 'DAS_WALL' ? `셀 ${rt.slotsUsed}/${n.parameters.slots}${rt.held.length ? ` · 대기${rt.held.length}` : ''}` : n.type === 'PICK_CREW' && rt.crew ? `작업 ${rt.crew.workers.filter(w => w.segs.length).length}/${rt.crew.workers.length} · Q${ql}` : `Q${ql} · ${(rt.emaUtil * 100).toFixed(0)}%`
+        const label = lvl === 'FAULT' ? '정지' : eng.onBreak(n) && rt.serving.length === 0 && !rt.crew?.workers.some(w => w.segs.length) ? '휴게' : rt.sleeping ? '절전' : n.type === 'DAS_WALL' ? `셀 ${rt.slotsUsed}/${n.parameters.slots}${rt.held.length ? ` · 대기${rt.held.length}` : ''}` : n.type === 'PICK_CREW' && rt.crew ? `작업 ${rt.crew.workers.filter(w => w.segs.length).length}/${rt.crew.workers.length} · Q${ql}` : `Q${ql} · ${(rt.emaUtil * 100).toFixed(0)}%`
         badges.push(
           <g key={`bd${n.id}`} transform={`translate(${bx},${by})`} style={{ pointerEvents: 'none' }}>
             <rect x={-bw / 2} y={-1.95} width={bw} height={2.35} rx={0.35} fill={lvl === 'FAULT' ? '#dc2626' : lvl === 'CRITICAL' ? '#ea580c' : lvl === 'WARNING' ? '#d97706' : '#0c111d'} opacity={0.9} />
@@ -302,7 +302,7 @@ export default function Canvas() {
   const cursor = calib.calibrating > 0 || areaPick ? 'crosshair' : drag ? 'grabbing' : 'default'
 
   return (
-    <div className="relative w-full h-full">
+    <div className="relative w-full h-full" data-canvas>
     <svg ref={svgRef} className="w-full h-full select-none" style={{ cursor: orbit.current ? 'move' : cursor, background: '#0a0e18', touchAction: 'none' }}
       onWheel={onWheel} onMouseDown={e => { if (e.button === 1) e.preventDefault() }} onPointerDownCapture={e => { if (e.button === 1) startOrbit(e) }} onPointerDown={onBgDown} onPointerMove={onMove} onPointerUp={onUp}
       onDragOver={e => e.preventDefault()} onDrop={onDrop}>

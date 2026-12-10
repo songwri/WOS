@@ -3,7 +3,9 @@ import Canvas from './components/Canvas'
 import Dashboard from './components/Dashboard'
 import Inspector from './components/Inspector'
 import LeftPanel from './components/LeftPanel'
+import Report from './components/Report'
 import StatusBar from './components/StatusBar'
+import Wizard from './components/Wizard'
 import Toolbar, { NavRail } from './components/Toolbar'
 import { useWos } from './store'
 
@@ -47,6 +49,8 @@ export default function App() {
       {(mode === 'LIVE' || mode === 'SIM') && <Dashboard />}
       <StatusBar />
       </div>
+      <Wizard />
+      <Report />
     </div>
   )
 }

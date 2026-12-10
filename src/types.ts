@@ -45,6 +45,25 @@ export interface GlobalParams {
   urgentBufferPct: number; urgentPreemptMode: PreemptMode
   // 교통 규칙 (작업자·지게차·AMR 공용 통로)
   aisleCapPerson?: number; aisleCapVehicle?: number; noMixAisle?: boolean; deadlockSec?: number; replanSec?: number
+  // 근무 조건 (시각은 자정 기준 분)
+  shiftStartMin?: number; shiftEndMin?: number
+  breaks?: BreakSlot[]; breakMode?: 'ALL' | 'STAGGER'
+}
+/** 휴게: ALL = 전원 동시, STAGGER = 절반씩 교대 */
+export interface BreakSlot { startMin: number; durMin: number; label?: string }
+export interface CarrierCut { name: string; cutoffMin: number; sharePct: number }
+/** 오더 프로파일: 고객 출고 특성 요약 → 오더 생성 */
+export interface OrderProfile {
+  preset: string
+  total: number; peakFactor: number
+  lineMix: number[]              // 라인 수 1·2·3·4·5·6+ 비중(%)
+  unitsPerLine: number
+  abc: [number, number, number]  // A·B·C 등급 주문 비중(%)
+  irregularPct: number; urgentPct: number
+  preReleasedPct: number         // 근무 시작 전 누적 접수분(%)
+  hourly: number[]               // 근무 시작부터 시간대별 유입 비중
+  carriers: CarrierCut[]
+  seed: number
 }
 
 export type OrderStatus = 'WAITING' | 'IN_PROGRESS' | 'DONE' | 'EXCEPTION'
@@ -56,6 +75,8 @@ export interface Order {
   irregular: boolean; volumeL: number; weightKg: number
   batchNo: number
   arriveSec: number         // 시뮬레이션 내 하달 시각(정기=0, 긴급=수시)
+  arriveAbs?: number; cutoffAbs?: number   // 자정 기준 초 (근무 시작 시각 변경 시 재계산 기준)
+  carrier?: string
   assignedZone?: string
   status: OrderStatus
 }
