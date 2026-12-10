@@ -10,6 +10,7 @@ export interface Task {
   id: number; order: Order; urgent: boolean; loops: number; wave: number
   extra: number            // 선점 복귀 페널티(초)
   prefetched: boolean; enteredAt: number; exception: boolean
+  doneAt?: number
   slot?: boolean           // DAS 셀 점유 중
 }
 interface Serving { task: Task; start: number; finish: number; blocked: boolean; endSeg?: Seg }
@@ -1037,6 +1038,7 @@ export class Engine {
   }
   private complete(t: Task, exception: boolean) {
     t.order.status = exception ? 'EXCEPTION' : 'DONE'
+    t.doneAt = this.t
     this.doneCount++; this.doneTimes.push(this.t)
     if (exception) this.exceptionCount++
     if (this.t > t.order.cutoffSec) this.lateCount++
