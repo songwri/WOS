@@ -4,6 +4,7 @@ import Dashboard from './components/Dashboard'
 import Inspector from './components/Inspector'
 import LeftPanel from './components/LeftPanel'
 import Report from './components/Report'
+import CompareModal from './components/Compare'
 import StatusBar from './components/StatusBar'
 import Wizard from './components/Wizard'
 import Toolbar, { NavRail } from './components/Toolbar'
@@ -51,6 +52,7 @@ export default function App() {
       </div>
       <Wizard />
       <Report />
+      <CompareModal />
     </div>
   )
 }

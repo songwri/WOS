@@ -8,12 +8,13 @@ import { fmtClock, fmtDur, profileSummary } from '../orders'
 import { activeEngine, useWos } from '../store'
 import { STATE_COLOR, STATE_KO } from '../crew'
 import { ProfileEditor, ShiftEditor } from './OrderSetup'
+import { CalibPanel, ScenarioPanel, SizingPanel } from './Persuade'
 import { Btn, FileBtn, KV, Meta, NumInput, Section, Slider, Tabs, selectCls } from './ui'
 
 const TABS = {
   DESIGN: [['lib', '라이브러리'], ['import', '도면'], ['space', '공간·랙']],
-  CONFIG: [['input', '오더'], ['shift', '근무'], ['profile', '요약'], ['list', '목록']],
-  SIM: [['run', '실행'], ['bottleneck', '병목'], ['advice', '개선안']],
+  CONFIG: [['input', '오더'], ['shift', '근무'], ['calib', '보정'], ['profile', '요약'], ['list', '목록']],
+  SIM: [['run', '실행'], ['compare', '비교'], ['sizing', '산정'], ['bottleneck', '병목'], ['advice', '개선안']],
   LIVE: [['ops', '운영'], ['log', '이벤트']],
 } as const
 
@@ -270,6 +271,7 @@ function Config({ tab }: { tab: string }) {
   const normal = s.orders.filter(o => o.priority === 'NORMAL').length
   const waves = Math.ceil(normal / Math.max(10, s.global.subWaveSize))
   if (tab === 'shift') return <ShiftEditor />
+  if (tab === 'calib') return <CalibPanel />
   if (tab === 'profile') {
     const byCar = new Map<string, number>()
     for (const o of s.orders) byCar.set(o.carrier ?? '-', (byCar.get(o.carrier ?? '-') ?? 0) + 1)
@@ -347,6 +349,8 @@ function Sim({ tab }: { tab: string }) {
   const r = s.simReport?.report, rp = s.simReport?.reps
   void s.tick
   const empty = <div className="px-4 py-4 text-xs text-slate-500">결과 없음</div>
+  if (tab === 'compare') return <ScenarioPanel />
+  if (tab === 'sizing') return <SizingPanel />
   if (tab === 'bottleneck') return !r ? empty : (
     <>
       <Section title="병목 순위">

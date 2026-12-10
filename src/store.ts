@@ -7,7 +7,8 @@ import { Engine } from './engine'
 import { deriveEdges, findSnap, isBlocked, makeFromModel, rotateNode, validateLayout, type Issue, type Rect } from './geometry'
 import { getModel, onRegistryChange, portsOf, registerModel, resolveSpec } from './models/registry'
 import { defaultProfile, generateBatch, generateFromProfile, makeUrgent, parseCsv, parseOrderRows, profileFromOrders, rebaseOrders, setShiftStart, type ImportResult } from './orders'
-import { summarize, type RepSummary, type RunSummary } from './stats'
+import { summarize, type RepSummary } from './stats'
+import { calibrate, DEFAULT_ROI, runOf, runReps, runScenario, seedsOf, sizeSweep, type CalResult, type Roi, type Scenario, type SizingResult } from './runner'
 import { generateRacks } from './rackgen'
 import { buildSampleLayout } from './sample'
 import type { BatchConfig, EquipNode, GlobalParams, Mode, Order, OrderProfile, ViewMode, WarehouseLayout } from './types'
@@ -41,6 +42,10 @@ interface State {
   calib: Pending
   modelsVer: number
   rackArea: Rect | null; areaPick: { x: number; y: number }[] | null
+  // 설득 기능: 시나리오 비교 · 현장 보정 · 소요 산정
+  scenarios: Scenario[]; roi: Roi; compareOpen: boolean
+  fieldCal: CalResult | null; sizing: SizingResult | null
+  busy: { label: string; pct: number } | null
   dxf: DxfState | null; dxfRules: BlockRule[]; dxfRackModel: string; dxfKeepNodes: boolean
 
   setMode: (m: Mode) => void
@@ -95,14 +100,23 @@ interface State {
   setCalib: (c: Partial<Pending>) => void
   setRackArea: (r: Rect | null) => void
   setAreaPick: (p: { x: number; y: number }[] | null) => void
+  saveScenario: (role: Scenario['role'], name?: string) => void
+  loadScenario: (id: string) => void
+  updateScenario: (id: string, p: Partial<Pick<Scenario, 'name' | 'capexEok' | 'role'>>) => void
+  removeScenario: (id: string) => void
+  runCompare: () => Promise<void>
+  setRoi: (p: Partial<Roi>) => void
+  setCompareOpen: (b: boolean) => void
+  runCalibration: (targetUph: number) => Promise<void>
+  runSizing: (nodeId: string, key: string, values: number[]) => Promise<void>
+  cancelBusy: () => void
 }
 
-const runOf = (r: ReturnType<Engine['report']>, g: GlobalParams, seed: number): RunSummary => {
-  const endSec = ((g.shiftEndMin ?? 1080) - (g.shiftStartMin ?? 540)) * 60
-  return { seed, finishSec: r.t, avgUph: r.avgUph, peakUph: r.peakUph, late: r.kpi.late, total: r.kpi.total, exceptions: r.kpi.exceptions, onTimePct: r.kpi.total ? ((r.kpi.total - r.kpi.late) / r.kpi.total) * 100 : 100, overtimeSec: Math.max(0, r.t - endSec), holdSec: r.traffic.holdSec }
-}
 /** 단일 실행 결과도 같은 형식으로 */
 const single = (r: ReturnType<Engine['report']>, g: GlobalParams): SimReport => ({ report: r, at: r.t, reps: summarize([runOf(r, g, 0)], Object.fromEntries(r.rows.map(x => [x.id, [x.util]]))) })
+
+/** 비동기 작업 식별자: 새 작업이 시작되거나 취소되면 이전 작업은 스스로 멈춘다 */
+let jobSeq = 0
 
 const refresh = (l: WarehouseLayout): WarehouseLayout => ({ ...l, edges: deriveEdges(l.nodes) })
 
@@ -129,6 +143,7 @@ export const useWos = create<State>((set, get) => {
     live: null, sim: null, running: false, speed: 10, tick: 0, frac: 0, cam: { yaw: 0, pitch: 48 }, accel: 1, autoReroute: true,
     simReport: null, simProgress: null, calib: { calibrating: 0, pts: [] },
     modelsVer: 0, rackArea: { x: 4, y: 54, w: 44, h: 9.6 }, areaPick: null,
+    scenarios: [], roi: { ...DEFAULT_ROI }, compareOpen: false, fieldCal: null, sizing: null, busy: null,
     dxf: { name: 'virtual-center.dxf (가상)', text: v0.text, virtual: true, report: v0.report }, dxfRules: [], dxfRackModel: 'vc.rack.double-deep', dxfKeepNodes: false,
 
     setMode: m => {
@@ -363,36 +378,20 @@ export const useWos = create<State>((set, get) => {
     setCam: c => set({ cam: { ...get().cam, ...c } }),
     fastRun: () => {
       // 같은 오더·레이아웃으로 난수 시드만 바꿔 N회 완주 → 평균과 95% 신뢰구간
-      const N = Math.max(1, get().reps)
-      const seeds = Array.from({ length: N }, (_, i) => 11 + i * 101)
-      const runs: RunSummary[] = [], util: Record<string, number[]> = {}
-      let first: ReturnType<Engine['report']> | null = null, firstEng: Engine | null = null
       set({ running: false, simProgress: 0, simReport: null })
       get().initEngine('sim')
-      let k = 0
-      let e = get().sim!
-      const total = e.tasks.length
-      const loop = () => {
-        const { layout, global, mode } = get()
-        e.sync(layout, global)
-        const fin = e.runToEnd(16 * 3600, 1500)
-        set({ simProgress: Math.round(((k + e.doneCount / Math.max(1, total)) / N) * 100), tick: get().tick + 1 })
-        if (mode !== 'SIM') { set({ simProgress: null }); return }
-        if (!fin) { setTimeout(loop, 0); return }
-        const r = e.report()
-        runs.push(runOf(r, global, seeds[k]))
-        for (const row of r.rows) (util[row.id] ??= []).push(row.util)
-        if (k === 0) { first = r; firstEng = e }
-        k++
-        if (k < N) {
-          e = new Engine(structuredClone(layout), get().orders, { ...global }, seeds[k])
-          e.accel = get().accel; e.autoReroute = get().autoReroute
-          setTimeout(loop, 0); return
-        }
+      const { layout, global, orders, accel, autoReroute } = get()
+      const job = ++jobSeq
+      runReps({
+        layout, orders, global, seeds: seedsOf(get().reps),
+        prep: e => { e.accel = accel; e.autoReroute = autoReroute },
+        onProgress: f => set({ simProgress: Math.round(f * 100), tick: get().tick + 1 }),
+        alive: () => job === jobSeq && get().mode === 'SIM',
+      }).then(rr => {
+        if (!rr) { set({ simProgress: null }); return }
         // 화면에는 첫 시드 결과를 재생용으로 유지
-        set({ sim: firstEng, simProgress: null, simReport: { report: first!, at: first!.t, reps: summarize(runs, util) }, showHeat: true, tick: get().tick + 1 })
-      }
-      setTimeout(loop, 0)
+        set({ sim: rr.firstEng, simProgress: null, simReport: { report: rr.first, at: rr.first.t, reps: rr.sum }, showHeat: true, tick: get().tick + 1 })
+      })
     },
     release: () => {
       get().initEngine('live')
@@ -414,6 +413,60 @@ export const useWos = create<State>((set, get) => {
       }
       set({ areaPick: p })
     },
+    saveScenario: (role, name) => {
+      const { layout, global, scenarios } = get()
+      const n = scenarios.filter(x => x.role === role).length
+      const sc: Scenario = {
+        id: `sc${Date.now().toString(36)}`, role, name: name ?? (role === 'ASIS' ? '현행' : `개선안 ${String.fromCharCode(65 + n)}`),
+        layout: structuredClone(layout), global: structuredClone(global), capexEok: 0, savedAt: Date.now(),
+      }
+      // 현행(As-Is)은 하나만 유지
+      set({ scenarios: role === 'ASIS' ? [sc, ...scenarios.filter(x => x.role !== 'ASIS')] : [...scenarios, sc] })
+      get().toastMsg(`${sc.name} 시나리오로 저장했습니다`)
+    },
+    loadScenario: id => {
+      const sc = get().scenarios.find(x => x.id === id); if (!sc) return
+      get().loadLayout(structuredClone(sc.layout))
+      get().setGlobal(structuredClone(sc.global))
+      set({ simReport: null })
+      get().toastMsg(`${sc.name} 구성을 불러왔습니다`)
+    },
+    updateScenario: (id, p) => set({ scenarios: get().scenarios.map(x => (x.id === id ? { ...x, ...p } : x)) }),
+    removeScenario: id => set({ scenarios: get().scenarios.filter(x => x.id !== id) }),
+    runCompare: async () => {
+      const { scenarios, orders, reps } = get()
+      if (!scenarios.length) return
+      const job = ++jobSeq, seeds = seedsOf(Math.min(reps, 5))
+      for (let i = 0; i < scenarios.length; i++) {
+        const sc = get().scenarios.find(x => x.id === scenarios[i].id); if (!sc) continue
+        set({ busy: { label: `${sc.name} 실행 중 (${i + 1}/${scenarios.length})`, pct: Math.round((i / scenarios.length) * 100) } })
+        const res = await runScenario(sc, orders, seeds, f => set({ busy: { label: `${sc.name} 실행 중 (${i + 1}/${scenarios.length})`, pct: Math.round(((i + f) / scenarios.length) * 100) } }), () => job === jobSeq)
+        if (!res) { set({ busy: null }); return }
+        set({ scenarios: get().scenarios.map(x => (x.id === sc.id ? { ...x, result: res } : x)) })
+      }
+      set({ busy: null })
+    },
+    setRoi: p => set({ roi: { ...get().roi, ...p } }),
+    setCompareOpen: b => set({ compareOpen: b }),
+    runCalibration: async targetUph => {
+      const { layout, orders, global } = get()
+      const job = ++jobSeq
+      set({ busy: { label: '현장 실적 보정 중', pct: 0 } })
+      const r = await calibrate({ layout, orders, global, targetUph, onProgress: f => set({ busy: { label: '현장 실적 보정 중', pct: Math.round(f * 100) } }), alive: () => job === jobSeq })
+      set({ busy: null })
+      if (!r) return
+      set({ fieldCal: r })
+      if (r.status === 'ok') { get().setGlobal({ laborEffPct: r.effPct }); set({ live: null, sim: null, simReport: null }) }
+    },
+    runSizing: async (nodeId, key, values) => {
+      const { layout, orders, global } = get()
+      const job = ++jobSeq
+      set({ busy: { label: '소요 산정 중', pct: 0 }, sizing: null })
+      const r = await sizeSweep({ layout, orders, global, nodeId, key, values, seeds: seedsOf(Math.min(get().reps, 3)), onProgress: f => set({ busy: { label: '소요 산정 중', pct: Math.round(f * 100) } }), alive: () => job === jobSeq })
+      set({ busy: null })
+      if (r) set({ sizing: r })
+    },
+    cancelBusy: () => { jobSeq++; set({ busy: null, simProgress: null }) },
   }
 })
 

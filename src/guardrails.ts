@@ -64,6 +64,9 @@ export const checkInputs = (nodes: EquipNode[], g: GlobalParams, orders: Order[]
     if (prof.peakFactor > 2.5) out.push({ level: 'warn', msg: `물량 배수 ×${prof.peakFactor} — 일반 피크(×1.5~2.0) 초과` })
     if (prof.hourly.length && prof.hourly.length < len - 1) out.push({ level: 'warn', msg: `시간대 유입이 ${prof.hourly.length}시간분 — 근무 ${len.toFixed(0)}시간보다 짧음` })
   }
+  const eff = g.laborEffPct ?? 100
+  if (eff < 70 || eff > 130) out.push({ level: 'warn', msg: `작업 효율 계수 ${eff}% — 표준 대비 차이가 큼`, range: '현장 실측·인원 데이터 확인 권장' })
+  if ((g.mtbfH ?? 0) > 0 && (g.mtbfH ?? 0) < 8) out.push({ level: 'warn', msg: `설비 고장 간격 ${g.mtbfH}시간 — 자동 설비 일반값(50~500시간)보다 짧음` })
   if (g.subWaveSize > orders.length) out.push({ level: 'warn', msg: `서브 웨이브 ${g.subWaveSize}건 > 총 오더 ${orders.length}건 — 웨이브 1개` })
   return out
 }

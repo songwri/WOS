@@ -1,5 +1,5 @@
 import type * as React from 'react'
-import { Activity, Box, FileText, Wand2, Cable, ChevronDown, Download, FastForward, FileUp, Layers, LayoutGrid, ListOrdered, Map as MapIcon, Pause, Play, RotateCcw, Square, Thermometer, Timer } from 'lucide-react'
+import { Activity, Box, Columns2, FileText, Wand2, Cable, ChevronDown, Download, FastForward, FileUp, Layers, LayoutGrid, ListOrdered, Map as MapIcon, Pause, Play, RotateCcw, Square, Thermometer, Timer } from 'lucide-react'
 import { useRef } from 'react'
 import { CATALOG } from '../catalog'
 import { makeFromModel } from '../geometry'
@@ -82,6 +82,7 @@ export default function Toolbar() {
       <Divider />
       <Btn tone="primary" onClick={() => s.setWizard(true)} title="도면 → 근무 → 오더 → 점검 → 실행"><Wand2 size={14} strokeWidth={1.5} />빠른 시작</Btn>
       <Btn tone="ghost" onClick={() => s.setReportOpen(true)} title="1장 요약 보고서 (인쇄·PDF)"><FileText size={14} strokeWidth={1.5} />보고서</Btn>
+      <Btn tone="ghost" onClick={() => s.setCompareOpen(true)} title="현행 대비 개선안 비교 (인쇄·PDF)"><Columns2 size={14} strokeWidth={1.5} />비교</Btn>
       <Divider />
       <Group label="파일">
         <Btn tone="ghost" onClick={() => fileRef.current?.click()} title="레이아웃 JSON 불러오기"><FileUp size={14} strokeWidth={1.5} />열기</Btn>

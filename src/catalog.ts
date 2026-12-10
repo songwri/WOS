@@ -265,7 +265,7 @@ export const DEFAULT_GLOBAL: GlobalParams = {
   autoZoneRatioPct: 75, manualZoneRatioPct: 25, subWaveSize: 500, nextWaveReleasePct: 80,
   urgentBufferPct: 10, urgentPreemptMode: 'IMMEDIATE_INTERRUPT',
   aisleCapPerson: 4, aisleCapVehicle: 1, noMixAisle: true, deadlockSec: 15, replanSec: 4,
-  shiftStartMin: 540, shiftEndMin: 1080, breakMode: 'ALL',
+  shiftStartMin: 540, shiftEndMin: 1080, breakMode: 'ALL', laborEffPct: 100, mtbfH: 0, mttrMin: 15,
   breaks: [{ startMin: 720, durMin: 60, label: '점심' }, { startMin: 900, durMin: 10, label: '휴게' }],
 }
 

@@ -51,6 +51,8 @@ export interface Kpi {
 const EDGE_SPEED = 3.0
 /** 휴게 시 작업이 멈추는 사람 운영 설비 */
 const HUMAN = new Set<EquipNode['type']>(['MANUAL_ZONE', 'PICK_CREW', 'GTP_STATION', 'QPS_ZONE', 'WORKBENCH', 'DAS_WALL', 'DPS_ZONE', 'PACKING', 'PALLET_RACK', 'ASRS_SHUTTLE'])
+/** 무작위 고장 대상 자동 설비 */
+const AUTO_EQ = new Set<EquipNode['type']>(['CONVEYOR', 'SORTER', 'AGV_FLEET', 'GTP_AMR', 'ASRS_SHUTTLE', 'PALLETIZER'])
 const AGENT_TYPES = new Set<EquipNode['type']>(['PICK_CREW', 'PALLET_RACK', 'AGV_FLEET', 'GTP_AMR'])
 const FLEET_KIND: Partial<Record<EquipNode['type'], AgentKind>> = { PALLET_RACK: 'FORK', AGV_FLEET: 'AMR', GTP_AMR: 'AMR' }
 const ids = (n: EquipNode) => n.id
@@ -94,6 +96,7 @@ export class Engine {
 
   constructor(layout: WarehouseLayout, orders: Order[], gp: GlobalParams, seed = 42) {
     this.rnd = mulberry32(seed)
+    this.failRnd = mulberry32(seed * 7 + 9001)
     this.sync(layout, gp)
     const clone = orders.map(o => ({ ...o, status: 'WAITING' as const, assignedZone: undefined }))
     const normal: Task[] = [], urgent: Task[] = []
@@ -206,6 +209,24 @@ export class Engine {
     return Math.min(srv - 1, Math.round((srv * this.gp.urgentBufferPct) / 100))
   }
 
+  /** 현장 보정 계수: 효율 100% = 표준시간, 120% = 20% 빠름 */
+  effF() { return 100 / Math.max(30, this.gp.laborEffPct ?? 100) }
+  /** 자동 설비 무작위 정지 (지수분포 고장 간격·복구 시간) */
+  private failRnd = mulberry32(9001)
+  stops = 0; stopSec = 0
+  private randomStops(dt: number) {
+    const mtbf = this.gp.mtbfH ?? 0, mttr = this.gp.mttrMin ?? 0
+    if (mtbf <= 0 || mttr <= 0) return
+    const p = dt / (mtbf * 3600)
+    for (const n of this.layout.nodes) {
+      if (!AUTO_EQ.has(n.type)) continue
+      const rt = this.rt.get(n.id)
+      if (!rt || this.t < rt.stoppedUntil || this.failRnd() >= p) continue
+      const d = Math.max(60, -Math.log(Math.max(1e-6, this.failRnd())) * mttr * 60)
+      rt.stoppedUntil = this.t + d; this.stops++; this.stopSec += d
+      this.logEv(`${n.name} 일시 정지 ${Math.round(d / 60)}분 (무작위 고장)`)
+    }
+  }
   /** 로그정규 변동 (평균 1) */
   private noise(cv: number) {
     if (cv <= 0) return 1
@@ -231,7 +252,7 @@ export class Engine {
   dpsRule(n: EquipNode) { const r = resolveSpec(n).outputRule; return r?.kind === 'DPS' ? r : null }
 
   svcTime(n: EquipNode, rt: RT, t: Task): number {
-    const s0 = this.svcCore(n, rt, t)
+    const s0 = this.svcCore(n, rt, t) * (HUMAN.has(n.type) ? this.effF() : 1)
     rt.procSec += s0; rt.procN++
     return Math.max(0.5, s0 + t.extra)
   }
@@ -580,6 +601,7 @@ export class Engine {
       if (id) { tk.order.status = 'IN_PROGRESS'; this.enqueue(id, tk) } else this.scheduled.unshift(tk)
       if (!id) break
     }
+    this.randomStops(dt)
     // 휴게
     const br = this.breakNow()
     if (!!br !== this.breakOn) { this.breakOn = !!br; this.logEv(br ? `${br.label ?? '휴게'} 시작 (${this.gp.breakMode === 'STAGGER' ? '절반 교대' : '전원'}, ${br.durMin}분)` : '휴게 종료 · 작업 재개') }
@@ -749,7 +771,7 @@ export class Engine {
       const uPerLine = this.units(tk) / Math.max(1, tk.order.lines)
       for (let l = 0; l < tk.order.lines; l++) {
         const p = faces[Math.min(N - 1, Math.floor(N * (lo + (hi - lo) * this.rnd())))]
-        const dwell = (this.num(n, 'pickSecPerLine', 14) + uPerLine * this.num(n, 'pickSecPerUnit', 2.5)) * this.noise(0.25) * fat / lvl
+        const dwell = (this.num(n, 'pickSecPerLine', 14) + uPerLine * this.num(n, 'pickSecPerUnit', 2.5)) * this.noise(0.25) * fat / lvl * this.effF()
         const same = stops.find(q => q.p === p)
         if (same) same.dwell += dwell * 0.6; else stops.push({ p, dwell })
       }
@@ -1074,7 +1096,7 @@ export class Engine {
       onBreak: this.breakOn,
       queued: [...this.rt.values()].reduce((s, r) => s + r.queue.length, 0),
       lastCutoff: this._cut.last, nextCutoff: this.nextCutoff(),
-      workers: this.layout.nodes.reduce((s, n) => s + (['MANUAL_ZONE', 'PICK_CREW', 'GTP_STATION', 'QPS_ZONE', 'WORKBENCH', 'DAS_WALL'].includes(n.type) ? this.num(n, 'workers', 0) : n.type === 'ASRS_SHUTTLE' ? this.num(n, 'assignedWorkers', 0) : n.type === 'DPS_ZONE' ? this.num(n, 'zones', 0) : n.type === 'PALLET_RACK' ? this.num(n, 'forklifts', 0) : 0), 0),
+      workers: this.layout.nodes.reduce((s, n) => s + (['MANUAL_ZONE', 'PICK_CREW', 'GTP_STATION', 'QPS_ZONE', 'WORKBENCH', 'DAS_WALL'].includes(n.type) ? this.num(n, 'workers', 0) : n.type === 'ASRS_SHUTTLE' ? this.num(n, 'assignedWorkers', 0) : n.type === 'DPS_ZONE' ? this.num(n, 'zones', 0) : n.type === 'PALLET_RACK' ? this.num(n, 'forklifts', 0) : n.type === 'PACKING' ? this.num(n, 'lanes', 0) : 0), 0),
     }
   }
 
@@ -1135,6 +1157,6 @@ export class Engine {
     }
     if (this.exceptionCount) advice.push(`소터 리젝트 ${this.exceptionCount}건: 슈트 용량 또는 최대 재순환 횟수를 상향하세요.`)
     if (this.lateCount) advice.push(`마감 초과 ${this.lateCount}건: 배분 비율·웨이브 크기를 조정하거나 병목 설비 용량을 늘리세요.`)
-    return { kpi: k, rows, ranked, advice, traffic: { ...this.traffic, aisles: this.aisles.length }, finishedAt: this.finishedAt, t: this.t, avgUph: this.t > 0 ? (this.doneCount / this.t) * 3600 : 0, peakUph: Math.max(0, ...this.samples.map(s => s.uph)) }
+    return { kpi: k, rows, ranked, advice, traffic: { ...this.traffic, aisles: this.aisles.length }, finishedAt: this.finishedAt, t: this.t, avgUph: this.t > 0 ? (this.doneCount / this.t) * 3600 : 0, peakUph: Math.max(0, ...this.samples.map(s => s.uph)), stops: this.stops, stopSec: this.stopSec }
   }
 }

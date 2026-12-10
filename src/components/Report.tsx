@@ -8,6 +8,7 @@ import type { Band } from '../stats'
 import { useWos } from '../store'
 import { LogoMark } from './Logo'
 import { ProgressChart } from './ProgressChart'
+import { CompareBody } from './Compare'
 
 const CONF_KO: Record<string, string> = { DATASHEET: '제조사 사양', FIELD_MEASURED: '현장 실측', ASSUMED: '가정값' }
 const hm = (sec: number) => fmtClock(sec).slice(0, 5)
@@ -34,13 +35,16 @@ export default function Report() {
   const conf = new Map<string, number>()
   for (const n of s.layout.nodes) { const c = resolveSpec(n).model.virtual ? 'ASSUMED' : resolveSpec(n).model.provenance?.confidence ?? 'ASSUMED'; conf.set(c, (conf.get(c) ?? 0) + 1) }
   const people = r?.kpi.workers ?? 0
+  const cmp = s.scenarios.filter((x): x is typeof x & { result: NonNullable<typeof x.result> } => !!x.result)
   const util = r ? [...r.rows].filter(x => x.done > 0).map(x => ({ ...x, u: rp?.nodeUtil[x.id]?.mean ?? x.util, ci: rp?.nodeUtil[x.id]?.ci ?? 0 })).sort((a, b) => b.u - a.u).slice(0, 8) : []
 
   // 마감 차수별 결과 (첫 시드 실행 기준)
   const tasks = e?.tasks ?? []
   const groups = new Map<string, { cut: number; n: number; last: number; late: number }>()
   for (const t of tasks) {
-    const k = t.order.priority === 'URGENT' ? '긴급' : t.order.carrier ?? hm(t.order.cutoffSec)
+    // 접수가 당일 마감을 넘겨 익일 마감으로 이월된 오더는 별도 행
+    const nextDay = startMin * 60 + t.order.cutoffSec >= 86400
+    const k = t.order.priority === 'URGENT' ? '긴급' : `${t.order.carrier ?? hm(t.order.cutoffSec)}${nextDay ? ' (익일 이월)' : ''}`
     const q = groups.get(k) ?? { cut: t.order.cutoffSec, n: 0, last: 0, late: 0 }
     q.n++; q.cut = k === '긴급' ? 0 : Math.min(q.cut, t.order.cutoffSec)
     if (t.doneAt !== undefined) { q.last = Math.max(q.last, t.doneAt); if (t.doneAt > t.order.cutoffSec) q.late++ }
@@ -106,7 +110,7 @@ export default function Report() {
           </ol>
 
           <H n={2}>출고 진행</H>
-          <ProgressChart tasks={tasks} endSec={endSec} cuts={cuts.filter(([k]) => k !== '긴급').map(([k, q]) => ({ name: k, t: q.cut }))} breaks={(g.breaks ?? []).map(b => ({ t: b.startMin * 60 - startMin * 60, d: b.durMin * 60 }))} total={s.orders.length} />
+          <ProgressChart tasks={tasks} endSec={endSec} cuts={cuts.filter(([k, q]) => k !== '긴급' && startMin * 60 + q.cut < 86400).map(([k, q]) => ({ name: k, t: q.cut }))} breaks={(g.breaks ?? []).map(b => ({ t: b.startMin * 60 - startMin * 60, d: b.durMin * 60 }))} total={s.orders.length} />
 
           <H n={3}>핵심 지표</H>
           <table className="w-full border-collapse">
@@ -129,10 +133,10 @@ export default function Report() {
             <tbody>{cuts.map(([k, q]) => (
               <tr key={k} className="border-b border-slate-200">
                 <td className="py-1.5">{k}</td>
-                <td className="py-1.5 text-right font-mono">{k === '긴급' ? '접수 후 60분' : q.cut >= 86400 - startMin * 60 ? '익일' : hm(q.cut)}</td>
+                <td className="py-1.5 text-right font-mono">{k === '긴급' ? '접수 후 60분' : `${q.cut >= 86400 - startMin * 60 ? '익일 ' : ''}${hm(q.cut)}`}</td>
                 <td className="py-1.5 text-right font-mono">{q.n.toLocaleString()}</td>
                 <td className="py-1.5 text-right font-mono">{q.last ? hm(q.last) : '—'}</td>
-                <td className={`py-1.5 text-right font-mono ${k !== '긴급' && q.cut - q.last < 0 ? 'text-red-600' : 'text-slate-500'}`}>{k === '긴급' || !q.last || q.cut >= 86400 - startMin * 60 ? '—' : `${q.cut - q.last < 0 ? '-' : ''}${fmtDur(Math.abs(q.cut - q.last))}`}</td>
+                <td className={`py-1.5 text-right font-mono ${k !== '긴급' && q.cut - q.last < 0 ? 'text-red-600' : 'text-slate-500'}`}>{k === '긴급' || !q.last ? '—' : `${q.cut - q.last < 0 ? '-' : ''}${fmtDur(Math.abs(q.cut - q.last))}`}</td>
                 <td className={`py-1.5 text-right font-mono ${q.late ? 'font-semibold text-red-600' : 'text-slate-500'}`}>{q.late}</td>
               </tr>))}</tbody>
           </table>
@@ -157,19 +161,23 @@ export default function Report() {
             </div>
           </div>
 
+          {cmp.length >= 2 && <CompareBody list={cmp} roi={s.roi} total={s.orders.length} n0={7} />}
+
           <div className="mt-6 grid grid-cols-[1.25fr_1fr] gap-8">
             <div>
-              <H n={7} tight>레이아웃</H>
+              <H n={cmp.length >= 2 ? 11 : 7} tight>레이아웃</H>
               {snapshot ? <div dangerouslySetInnerHTML={{ __html: snapshot }} /> : <p className="text-slate-500">캔버스 없음</p>}
               <p className="mt-1.5 text-[11px] text-slate-500">{[...byType.entries()].map(([k, v]) => `${k} ${v}`).join(' · ')}</p>
             </div>
             <div>
-              <H n={8} tight>입력 근거와 전제</H>
+              <H n={cmp.length >= 2 ? 12 : 8} tight>입력 근거와 전제</H>
               <p>설비 모델 근거: {[...conf.entries()].map(([k, v]) => `${CONF_KO[k] ?? k} ${v}`).join(', ')}</p>
               {guards.length > 0 && <ul className="mt-1 space-y-0.5">{guards.slice(0, 5).map((x, i) => <li key={i} className={x.level === 'bad' ? 'text-red-600' : 'text-amber-700'}>– {x.msg}</li>)}</ul>}
               <ul className="mt-2 space-y-0.5 text-slate-600">
                 <li>– 같은 오더로 난수 시드만 바꿔 {rp.finish.n}회 반복한 결과</li>
-                <li>– 보충·입고 작업과 설비 랜덤 고장은 미반영</li>
+                <li>– 작업 효율 계수 {g.laborEffPct ?? 100}%{s.fieldCal?.status === 'ok' ? ` (현장 실측 ${s.fieldCal.targetUph}오더/시간에 보정, 오차 ${s.fieldCal.errPct >= 0 ? '+' : ''}${s.fieldCal.errPct.toFixed(1)}%)` : ' (현장 보정 전)'}</li>
+                <li>– {(g.mtbfH ?? 0) > 0 ? `자동 설비 무작위 고장 반영: 평균 ${g.mtbfH}시간마다 ${g.mttrMin ?? 15}분 정지 (첫 실행 ${r.stops}회)` : '설비 무작위 고장 미반영'}</li>
+                <li>– 보충·입고 작업은 미반영</li>
                 <li>– 이송 AMR 주행 거리는 할당 가중치 기반 추정</li>
               </ul>
             </div>

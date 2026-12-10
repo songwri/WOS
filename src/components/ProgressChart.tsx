@@ -21,7 +21,7 @@ export function ProgressChart({ tasks, endSec, cuts, breaks, total, now, dark, h
       {ticks.map((t, i) => <text key={t} x={x(t)} y={H - 8} textAnchor={i === ticks.length - 1 ? 'end' : i === 0 ? 'start' : 'middle'} fontSize={9} fill={c.axis} fontFamily="ui-monospace,monospace">{fmtClock(t).slice(0, 5)}</text>)}
       <path d={step(arr)} fill="none" stroke={c.arr} strokeWidth={1.25} strokeDasharray="3 2" />
       <path d={step(done)} fill="none" stroke={c.done} strokeWidth={1.75} />
-      {dayCuts.map((q, i) => <g key={q.name}><line x1={x(q.t)} x2={x(q.t)} y1={T - 4} y2={H - B} stroke={c.cut} strokeDasharray="3 2" /><text x={x(q.t) + 3} y={T - 6 - (i % 2) * 10} fontSize={9} fill={c.cut}>{q.name} {fmtClock(q.t).slice(0, 5)}</text></g>)}
+      {dayCuts.map((q, i) => <g key={q.name}><line x1={x(q.t)} x2={x(q.t)} y1={T - 4} y2={H - B} stroke={c.cut} strokeDasharray="3 2" /><text x={x(q.t) > W - R - 70 ? x(q.t) - 3 : x(q.t) + 3} textAnchor={x(q.t) > W - R - 70 ? 'end' : 'start'} y={T - 6 - (i % 2) * 10} fontSize={9} fill={c.cut}>{q.name} {fmtClock(q.t).slice(0, 5)}</text></g>)}
       <line x1={x(endSec)} x2={x(endSec)} y1={T - 4} y2={H - B} stroke={c.end} />
       <text x={x(endSec) - 3} y={H - B - 4} textAnchor="end" fontSize={9} fill={c.end}>근무 종료</text>
       {now !== undefined && <g><line x1={x(now)} x2={x(now)} y1={T - 4} y2={H - B} stroke={c.done} strokeOpacity={0.5} /><circle cx={x(now)} cy={y(done.length)} r={3} fill={c.done} /></g>}

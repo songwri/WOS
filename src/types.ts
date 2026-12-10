@@ -48,6 +48,9 @@ export interface GlobalParams {
   // 근무 조건 (시각은 자정 기준 분)
   shiftStartMin?: number; shiftEndMin?: number
   breaks?: BreakSlot[]; breakMode?: 'ALL' | 'STAGGER'
+  // 현장 보정·가용도
+  laborEffPct?: number            // 작업 효율 계수(%) — 현장 실적 보정 결과. 100 = 모델 표준시간
+  mtbfH?: number; mttrMin?: number // 자동 설비 무작위 정지: 평균 고장 간격(시간)·평균 복구(분). 0 = 미반영
 }
 /** 휴게: ALL = 전원 동시, STAGGER = 절반씩 교대 */
 export interface BreakSlot { startMin: number; durMin: number; label?: string }
